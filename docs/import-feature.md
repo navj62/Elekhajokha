@@ -37,7 +37,19 @@ Read this whole file and `CLAUDE.md` before starting any phase. Work on **one ph
 | Financial terms | Never guessed. Missing rate or compounding → ask once for the whole file. |
 | Customer matching | By normalized name (`normalizeNameKey`), ignoring deleted customers. Same name + same region in the file = same customer. Same name, different region → ask. Name matches an existing customer → **always ask** (link or create new). No match → create. |
 | Decimals | Money, weight, purity, rate stay strings until the database layer (`Prisma.Decimal`). Sums use Decimal, never JS floats. |
-| Purity | Percent, e.g. 91.6 (`Decimal(5,2)`). |
+| Purity | Percent, e.g. 91.6 (`Decimal(5,2)`). From a purity column if present. Otherwise one file-wide question with two modes: (a) one default purity for gold and one for silver; (b) a table of purity per item type AND metal (Chain·Gold and Chain·Silver are separate rows). The catalogue (`PledgeItemType`: id, label, isDefault, userId) stores no purity or metal defaults, so the table is not pre-filled. Every item gets its value, editable per item later. |
+| Metal | From a metal column when the row has a value; else detected from item-name words (gold: सोना, सोने, gold …; silver: चांदी, चाँदी, silver, chandi …); else asked once per item type ("Is <type> gold or silver?"). The answer applies only to items of that type whose metal is still unknown. |
+| One weight column | Asked once: "Use it as both gross and net weight?" Yes → copied. No → net weight is an error the owner fills. |
+| Duration in days | A column whose header says दिन / days / din holds the loan period in **days**. A number inside the header (`(१५ दिन)`, `15 days`) is not treated as a unit. Days convert to `durationMonths` with the interest engine's plain-days rule: whole 30-day months, then leftover ≤ 2 days adds 0, ≤ 15 adds 0.5, more adds 1; minimum 0.5. If every value in a day column is a small count (1–12), nothing is guessed: one file-wide question with the options Days / Months / Do not import this column, and, when the header contains a number N, a first option "Periods of N days" (days = value × N, then the same plain-days rule). |
+| Region | From the region column. No region column → one file-wide question: one region typed by the owner for all customers / take it from each address (suggest the last part, editable) / use the full address. |
+| Address | No address column → one file-wide question: use each customer's region as the address / one address typed by the owner for all. |
+| Customers-only layout | Customers are staged with no pledges and no items. |
+| Item description | If only one of `item.itemType` / `item.itemName` is mapped, that column feeds both: `itemName` = the text as written; `itemType` = its match against the catalogue. Matching cleans the text first (drops the metal word, digits and bracket codes like `(N)` / `(RS)`), then compares case-insensitively. Each remaining distinct cleaned text is asked once. |
+| Several items in one cell | An item text that looks like several items (comma, `+`, `और`, `&`) stays **one item**. One file-wide notice lists those rows; the owner edits them in the preview. Such a text never gets its own item-type question: if it does not match the catalogue the item carries the error "Choose the item type". |
+| Photo values | A photo value that is not an `https://` link (e.g. a file name) is dropped; one file-wide notice says how many. No error, no question. |
+| Same name, same region, different address or mobile | One question on that name: "Same person?" Yes → one customer, first address and mobile kept. No → separate customers. |
+| Blank or lost name | A row whose customer name is blank or lost in export (`?????`) gets its own staged customer carrying an error, plus its pledge. Never merged by guess. |
+| Unusable mobile | Stays an error on its row (masked or incomplete numbers), although mobile is optional. |
 | Cash book | **Imported pledges write no `CashEntry`.** These loans were paid out in the past. |
 | Item types | Checked against the shop's `PledgeItemType` catalogue (`isDefault OR userId`), case-insensitively. **Unknown type → ask per type:** map to an existing type, or approve creating it as a new custom type for the shop. |
 | Dates | **Backdate:** `Pledge.createdAt` = pledge date; a newly created `Customer.createdAt` = their earliest imported pledge date. Existing (linked) customers are not changed. Items follow the pledge route's convention (1 ms apart). |
@@ -127,15 +139,21 @@ Each returns `{ value }`, `{ value, fixed }`, or an issue.
 - **Weight →** grams. Tola or other units only when the column or user says so; otherwise ask. Gold item above `PLAUSIBLE_GOLD_ITEM_MAX_GRAMS` → question.
 - **Mobile →** strip `+91`, leading `0`, spaces, dashes; split combined name+mobile cells.
 - **Rate →** all rates in the file below 6 → ask "per month or per year?". Then apply the existing `checkInterestRate` rule.
-- **Item type →** case-insensitive match against the catalogue; unknown → question (section 3).
+- **Item type →** clean the item text (drop the metal word, digits, bracket codes), then case-insensitive match against the catalogue; unknown → one question per distinct cleaned text (section 3). A cell that looks like several items is kept as one item and listed in a notice.
+- **Metal →** metal column, else item-name words, else one question per item type (section 3).
+- **Duration →** a days column converts to months with the plain-days rule; small counts (1–12) are asked, never guessed (section 3).
+- **Single weight column →** copied to gross and net only after the owner says yes (section 3).
+- **Status →** the status column when the row has a value; else `RELEASED` if a release date is present, else `ACTIVE`. Never `OVERDUE`.
 
 ---
 
 ## 8. Questions to the user
 
-**File-wide:** sheet; layout if `UNSURE`; how to group item rows into pledges when there is no pledge number; missing rate; missing compounding; rate unit; ambiguous date order; unknown weight unit; each unknown item type (asked once per type, not per row). No region column → ask once: one region for all customers (typed by the owner), take it from each address (suggest the last part of the address, editable in the preview), or use the full address as the region.
+**File-wide:** sheet; layout if `UNSURE`; how to group item rows into pledges when there is no pledge number; missing rate; missing compounding; rate unit; ambiguous date order; unknown weight unit; each unknown item type (asked once per type, not per row). No region column → ask once: one region for all customers (typed by the owner), take it from each address (suggest the last part of the address, editable in the preview), or use the full address as the region. No address column → ask once: use the region as the address, or one address typed by the owner. No metal for an item type → "Is <type> gold or silver?", once per type. No purity column → one question with two modes (one default per metal, or a table per item type and metal). One weight column → "Use it as both gross and net weight?". A days column whose values are all 1–12 → days, months, periods of N days (when the header has a number) or do not import.
 
-**Row-level:** same name different region; name matches an existing customer; ambiguous purity; heavy gold item; anything the schema rejects that has a plausible fix (suggestion pre-selected).
+Each file-wide, per-column or per-type question is asked **once**, never once per row.
+
+**Row-level:** same name different region; same name and region but different address or mobile ("Same person?"); name matches an existing customer; ambiguous purity; heavy gold item; anything the schema rejects that has a plausible fix (suggestion pre-selected).
 
 ---
 
@@ -235,6 +253,5 @@ Vercel functions here get at most 60 seconds, so commit runs as **several reques
 - Rate-limit numbers.
 - Which subscription plans get the feature.
 - How undo treats `IMPORTED` audit rows.
-- Whether v1 should import `RELEASED`/`SOLD` rows, or ask the owner to exclude them (only `ACTIVE` is certain).
-- Customers-only files: Phase 3 (grouping and validation) and Phase 6 (commit) each need a customers-only path, since `CUSTOMERS_ONLY` files have no pledges or items to group, validate or write.
+- Settled: rows with a release date import as RELEASED. Still open for Phase 6: what an imported released pledge stores (interest settled, amount received, release audit).
 - Anything else not settled in section 3.
