@@ -228,7 +228,9 @@ const firstRow = (rows: readonly CustomerRow[]): number => Math.min(...rows.map(
  * The owner said "different people": splits the rows by the values that
  * differ. A row that is blank in a differing value says nothing about which
  * person it is, so it never forms its own customer: it joins the earliest
- * sub-group that agrees with it on the values it does have. Each sub-group is
+ * sub-group that agrees with it on the values it does have, and a sub-group
+ * fills in the values it did not know as rows join, so no row can join a
+ * sub-group that holds a different value. Each sub-group is
  * returned in sheet order, so its first row is its anchor.
  */
 function splitDifferent(rows: readonly CustomerRow[], dimensions: readonly Dimension[]): CustomerRow[][] {
@@ -248,8 +250,11 @@ function splitDifferent(rows: readonly CustomerRow[], dimensions: readonly Dimen
     const values = valuesOf(row);
     const fits = (s: Sub) => values.every((value, i) => value === "" || s.values[i] === "" || s.values[i] === value);
     const earliest = subs.filter(fits).sort((x, y) => firstRow(x.rows) - firstRow(y.rows))[0];
-    if (earliest) earliest.rows.push(row);
-    else subs.push({ values, rows: [row] });
+    if (earliest) {
+      earliest.rows.push(row);
+      // What the group did not know yet is filled in, so a later row cannot join with a different value.
+      earliest.values = earliest.values.map((value, i) => (value === "" ? (values[i] ?? "") : value));
+    } else subs.push({ values, rows: [row] });
   }
   return subs
     .map((sub) => [...sub.rows].sort((x, y) => x.rowNumber - y.rowNumber))

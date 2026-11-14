@@ -428,3 +428,47 @@ describe("bug 10: a mapped column that is entirely empty counts as not mapped", 
     expect(r.pledges[1]?.data.compoundingDuration).toBe("YEARLY");
   });
 });
+
+describe("bug B: on 'different people', a sub-group fills in its values and never takes a different one", () => {
+  const rowsOf = (r: ReturnType<typeof stage>) => r.customers.map((c) => [c.rowNumbers, c.data.address, c.data.mobile]);
+
+  it("the reviewer's example: …211 does not join the group that already has …210", () => {
+    const t = table(headers, [
+      ["Anil Joshi", "Dewas", "Main Road", null],
+      ["Anil Joshi", "Dewas", null, "9876543210"],
+      ["Anil Joshi", "Dewas", "Station Road", null],
+      ["Anil Joshi", "Dewas", null, "9876543211"],
+    ]);
+    const r = stage(t, customersOnly, { samePerson: { [samePersonAddressSubject(2)]: false } });
+    expect(rowsOf(r)).toEqual([
+      [[2, 3], "Main Road", "9876543210"],
+      [[4, 5], "Station Road", "9876543211"],
+    ]);
+  });
+
+  it("a blank-valued row fills the group in even when it comes before the row that completes it", () => {
+    const t = table(headers, [
+      ["Anil Joshi", "Dewas", "Main Road", null],
+      ["Anil Joshi", "Dewas", null, "9876543210"],
+      ["Anil Joshi", "Dewas", null, "9876543211"],
+    ]);
+    const r = stage(t, customersOnly, { samePerson: { [samePersonAddressSubject(2)]: false } });
+    expect(rowsOf(r)).toEqual([
+      [[2, 3], "Main Road", "9876543210"],
+      [[4], undefined, "9876543211"],
+    ]);
+  });
+
+  it("a row never joins a group that holds a different value, and the group it joins gets filled in", () => {
+    const t = table(headers, [
+      ["Anil Joshi", "Dewas", "Main Road", null],
+      ["Anil Joshi", "Dewas", "Station Road", "9876543210"],
+      ["Anil Joshi", "Dewas", null, "9876543211"],
+    ]);
+    const r = stage(t, customersOnly, { samePerson: { [samePersonAddressSubject(2)]: false } });
+    expect(rowsOf(r)).toEqual([
+      [[2, 4], "Main Road", "9876543211"],
+      [[3], "Station Road", "9876543210"],
+    ]);
+  });
+});
