@@ -26,6 +26,8 @@ export type PledgeDraft = Draft & {
   customerRef: string;
   rowNumbers: number[];
   items: ItemDraft[];
+  /** The row's pledge number belongs to two customers and the row names none: it is not placed in either pledge. */
+  unplaced?: boolean;
 };
 
 type DurationMode = "NONE" | "MONTHS" | "DAYS" | "PERIODS" | "SKIP" | "ASK";
@@ -358,6 +360,7 @@ export function stagePledges(
     rows: TableRow[];
     /** The error to put on the pledge when its number is already taken. */
     duplicate: string | null;
+    unplaced: boolean;
   };
   const groups: Group[] = [];
   const groupOfRow = new Map<number, number>();
@@ -382,6 +385,7 @@ export function stagePledges(
       customer: customerByRow.get(row.rowNumber),
       rows: [row],
       duplicate: taken ? (message ?? "This pledge number is already used by an earlier row") : null,
+      unplaced: false,
     });
     groupOfRow.set(row.rowNumber, index);
     if (key !== null) byKey.set(key, index);
@@ -430,8 +434,18 @@ export function stagePledges(
         open(row, ref, null);
         return;
       }
-      // No customer of its own: the pledge above if it has this number, else the first with it.
+      // No customer of its own: the pledge above if it has this number, else the only customer's pledge.
+      // When the number belongs to two customers nothing is guessed: the row is an error of its own.
       // Otherwise the pledge of this number that belongs to the same customer.
+      if (customer === undefined) {
+        const owners = new Set(candidates.map((at) => groups[at]?.customer).filter((owner) => owner !== undefined));
+        if (owners.size > 1 && !candidates.includes(above ?? -1)) {
+          open(row, ref, null, `Pledge number ${ref} belongs to two customers. Choose which pledge this item belongs to.`);
+          const placed = groups[groups.length - 1];
+          if (placed) placed.unplaced = true;
+          return;
+        }
+      }
       const target =
         customer === undefined
           ? (candidates.find((at) => at === above) ?? candidates[0])
@@ -458,6 +472,7 @@ export function stagePledges(
   return groups.map((group) => {
     const first = group.rows.find((row) => customerByRow.has(row.rowNumber)) ?? (group.rows[0] as TableRow);
     const pledge = buildPledge(run, setup, group.rows, group.ref, customerByRow.get(first.rowNumber) ?? "");
+    if (group.unplaced) pledge.unplaced = true;
     if (group.duplicate !== null) {
       pledge.issues.push({ rowRef: pledge.rowRef, field: "pledgeRef", kind: "error", message: group.duplicate });
     }

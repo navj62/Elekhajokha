@@ -589,3 +589,55 @@ describe("proposal A: a shared pledge number suggests 'Same person' while the li
     expect(r.pledges[1]?.issues.map((i) => i.message)).toEqual(["This pledge number is already used by an earlier row"]);
   });
 });
+
+describe("proposal C: an item whose pledge number belongs to two customers is an error, not a guess", () => {
+  const blankCustomer = { Name: null, Town: null, Address: null };
+  const MESSAGE = "Pledge number A-101 belongs to two customers. Choose which pledge this item belongs to.";
+
+  it("the item stays out of both pledges and carries the error", () => {
+    const r = stage(
+      table(FULL_HEADERS, [
+        fullRow({ No: "A-101" }),
+        fullRow({ No: "A-101", Name: "Suresh Patel" }),
+        fullRow({ No: "A-102", Name: "Lata Kushwaha" }),
+        fullRow({ No: "A-101", ...blankCustomer, Item: "Chain" }),
+      ]),
+      perItem,
+    );
+    expect(r.pledges.map((p) => [p.rowNumbers, p.items.map((i) => i.data.itemType)])).toEqual([
+      [[2], ["Ring"]],
+      [[3], ["Ring"]],
+      [[4], ["Ring"]],
+      [[5], ["Chain"]],
+    ]);
+    // The unplaced row has the one error, not a string of "required" errors; no phantom customer.
+    expect(r.pledges[3]?.issues.map((i) => [i.rowRef, i.field, i.message])).toEqual([["pledge:5", "pledgeRef", MESSAGE]]);
+    expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2], [3], [4]]);
+    expect(r.counts.errors).toBe(2); // this one, and "used by two customers" on Suresh's pledge
+  });
+
+  it("the number belongs to one customer only: the item joins that pledge, as before", () => {
+    const r = stage(
+      table(FULL_HEADERS, [
+        fullRow({ No: "A-101" }),
+        fullRow({ No: "A-102", Name: "Lata Kushwaha" }),
+        fullRow({ No: "A-101", ...blankCustomer, Item: "Chain" }),
+      ]),
+      perItem,
+    );
+    expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2, 4], [3]]);
+    expect(r.counts.errors).toBe(0);
+  });
+
+  it("directly under a pledge it still continues that pledge", () => {
+    const r = stage(
+      table(FULL_HEADERS, [
+        fullRow({ No: "A-101" }),
+        fullRow({ No: "A-101", Name: "Suresh Patel" }),
+        fullRow({ No: "A-101", ...blankCustomer, Item: "Chain" }),
+      ]),
+      perItem,
+    );
+    expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2], [3, 4]]);
+  });
+});

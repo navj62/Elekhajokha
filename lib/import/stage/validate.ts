@@ -54,6 +54,8 @@ export function validateCustomer(customer: CustomerDraft): void {
 }
 
 export function validatePledge(pledge: PledgeDraft): void {
+  // An unplaced item has no pledge of its own yet: its one error says so, the schema has nothing to add.
+  if (pledge.unplaced) return;
   const result = PledgeImportSchema.safeParse({ ...pledge.data, items: pledge.items.map((item) => item.data) });
   if (result.success) return;
   const own: [string, Issue][] = [];
