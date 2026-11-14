@@ -127,6 +127,13 @@ export type DuplicatePersonRow = {
   values: string[];
   /** "existing" only: the customers that can be linked to. */
   existing?: { customerId: string; region: string }[];
+  /**
+   * An option of the table to pre-select. Only a suggestion: the line stays
+   * open until the owner answers. Set when the rows share a pledge number.
+   */
+  suggestion?: string;
+  /** Why the suggestion is made, shown beside the line. */
+  evidence?: string;
   rowCount: number;
 };
 

@@ -8,7 +8,7 @@
 import type { ImportIssue } from "../types";
 import { fillDownMerges, resolveColumns, withoutEmptyColumns } from "./columns";
 import { EXISTING_OPTIONS, SAME_PERSON_OPTIONS, stageCustomers } from "./customers";
-import { type PledgeDraft, continuationRows, stagePledges } from "./pledges";
+import { type PledgeDraft, continuationRows, rowPledgeNumbers, stagePledges } from "./pledges";
 import { type Run, ask } from "./run";
 import type { Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge } from "./types";
 import { validateCustomer, validatePledge } from "./validate";
@@ -136,6 +136,7 @@ export function stageImport(input: StageInput): StageResult {
   const staged = stageCustomers(
     run,
     run.rows.filter((row) => !continuation.has(row.rowNumber)),
+    rowPledgeNumbers(run, effective),
   );
   const pledgeDrafts =
     effective === "CUSTOMERS_ONLY" ? [] : stagePledges(run, effective, staged.customerByRow, continuation);

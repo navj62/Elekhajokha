@@ -73,6 +73,20 @@ function comparable(run: Run, setup: PledgeSetup, row: TableRow, field: "pledgeD
   return `text:${cellText(raw)}`;
 }
 
+/**
+ * Row number -> pledge number as written, for a one-row-per-item file with a
+ * usable pledge number column. Empty for every other layout.
+ */
+export function rowPledgeNumbers(run: Run, layout: StageLayout): Map<number, string> {
+  const out = new Map<number, string>();
+  if (layout !== "ROW_PER_ITEM" || !pledgeRefUsable(run)) return out;
+  for (const row of run.rows) {
+    const text = cellText(cell(run, row, "pledge.pledgeRef"));
+    if (text !== "") out.set(row.rowNumber, text);
+  }
+  return out;
+}
+
 export function pledgeSetup(run: Run): PledgeSetup {
   const refUsable = pledgeRefUsable(run);
   if (has(run, "pledge.pledgeRef") && !refUsable) {
