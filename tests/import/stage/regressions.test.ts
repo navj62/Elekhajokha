@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { samePersonAddressSubject, samePersonRegionSubject } from "../../../lib/import/stage";
-import { mapping, stage, table } from "./helpers";
+import { FULL_HEADERS, FULL_MAPPING, fullRow, mapping, stage, table } from "./helpers";
 
 const headers = ["Name", "Town", "Address", "Mobile"];
 const customersOnly = mapping("CUSTOMERS_ONLY", {
@@ -158,5 +158,110 @@ describe("bug 7: a linked customer drops its row issues and carries one notice",
     const created = stage(t, customersOnly, { invalidMobiles: false, existingCustomers: { "customer:2": { action: "CREATE" } } }, context);
     expect(created.customers[0]?.issues.map((i) => i.field)).toEqual(["mobile"]);
     expect(created.customers[0]?.notice).toBeUndefined();
+  });
+});
+
+const perItem = mapping("ROW_PER_ITEM", FULL_MAPPING);
+const perItemNoRef = mapping("ROW_PER_ITEM", { ...FULL_MAPPING, "pledge.pledgeRef": null });
+const blankPledge = { No: null, Name: null, Date: null, Amount: null };
+const pledgeShape = (r: ReturnType<typeof stage>) =>
+  r.pledges.map((p) => [p.rowNumbers, p.customerRef, p.items.map((i) => i.data.itemType)]);
+
+describe("bug 2: a continuation row joins the pledge of the row directly above it", () => {
+  const rows = [
+    fullRow({ No: "A-101" }),
+    fullRow({ No: "A-102", Name: "Lata Kushwaha" }),
+    fullRow({ No: "A-101", Item: "Chain" }),
+    fullRow({ ...blankPledge, Item: "Pendant" }),
+  ];
+
+  it("with a pledge number", () => {
+    const r = stage(table(FULL_HEADERS, rows), perItem);
+    expect(pledgeShape(r)).toEqual([
+      [[2, 4, 5], "ramesh barde", ["Ring", "Chain", "Pendant"]],
+      [[3], "lata kushwaha", ["Ring"]],
+    ]);
+    expect(r.counts.errors).toBe(0);
+  });
+
+  it("grouped by customer + date + amount", () => {
+    const r = stage(table(FULL_HEADERS, rows), perItemNoRef, { groupItemRows: true });
+    expect(pledgeShape(r)).toEqual([
+      [[2, 4, 5], "ramesh barde", ["Ring", "Chain", "Pendant"]],
+      [[3], "lata kushwaha", ["Ring"]],
+    ]);
+  });
+});
+
+describe("bug 3: in ROW_PER_ITEM a pledge number reused by another customer is an error", () => {
+  it("the later row gets its own pledge with the error", () => {
+    const r = stage(
+      table(FULL_HEADERS, [
+        fullRow({ No: "A-101" }),
+        fullRow({ No: "A-102", Name: "Lata Kushwaha" }),
+        fullRow({ No: "A-101", Name: "Suresh Patel", Item: "Chain" }),
+        fullRow({ No: "A-101", Name: "Suresh Patel", Item: "Pendant" }),
+      ]),
+      perItem,
+    );
+    expect(pledgeShape(r)).toEqual([
+      [[2], "ramesh barde", ["Ring"]],
+      [[3], "lata kushwaha", ["Ring"]],
+      [[4, 5], "suresh patel", ["Chain", "Pendant"]],
+    ]);
+    expect(r.pledges.map((p) => p.issues.map((i) => [i.field, i.message]))).toEqual([
+      [],
+      [],
+      [["pledgeRef", "Pledge number A-101 is used by two customers"]],
+    ]);
+    expect(r.pledges[2]?.pledgeRef).toBe("A-101 (row 4)");
+  });
+
+  it("the same customer on a later row still joins the pledge", () => {
+    const r = stage(
+      table(FULL_HEADERS, [fullRow({ No: "A-101" }), fullRow({ No: "A-102", Name: "Lata Kushwaha" }), fullRow({ No: "A-101", Item: "Chain" })]),
+      perItem,
+    );
+    expect(pledgeShape(r)).toEqual([
+      [[2, 4], "ramesh barde", ["Ring", "Chain"]],
+      [[3], "lata kushwaha", ["Ring"]],
+    ]);
+    expect(r.counts.errors).toBe(0);
+  });
+});
+
+describe("bug 6: a row that joins a pledge by number with blank customer fields is a continuation", () => {
+  const blankCustomer = { Name: null, Town: null, Address: null };
+
+  it("directly below its pledge: no customer is staged for it", () => {
+    const r = stage(table(FULL_HEADERS, [fullRow(), fullRow({ ...blankCustomer, Item: "Chain" })]), perItem);
+    expect(pledgeShape(r)).toEqual([[[2, 3], "ramesh barde", ["Ring", "Chain"]]]);
+    expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2]]);
+    expect(r.counts.errors).toBe(0);
+  });
+
+  it("further down: it still joins by number", () => {
+    const r = stage(
+      table(FULL_HEADERS, [
+        fullRow({ No: "A-101" }),
+        fullRow({ No: "A-102", Name: "Lata Kushwaha" }),
+        fullRow({ No: "A-101", ...blankCustomer, Item: "Chain" }),
+      ]),
+      perItem,
+    );
+    expect(pledgeShape(r)).toEqual([
+      [[2, 4], "ramesh barde", ["Ring", "Chain"]],
+      [[3], "lata kushwaha", ["Ring"]],
+    ]);
+    expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2], [3]]);
+    expect(r.counts.errors).toBe(0);
+  });
+
+  it("a blank-name row with other customer details is still its own customer", () => {
+    const r = stage(table(FULL_HEADERS, [fullRow(), fullRow({ Name: null, Item: "Chain" })]), perItem);
+    expect(r.customers.map((c) => [c.rowNumbers, c.issues.map((i) => i.field)])).toEqual([
+      [[2], []],
+      [[3], ["name"]],
+    ]);
   });
 });

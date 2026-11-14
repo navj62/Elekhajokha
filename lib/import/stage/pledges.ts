@@ -4,6 +4,7 @@
 // (dates, amount, rate, compounding, status, duration). File-wide facts are
 // worked out once in `pledgeSetup`, so their questions are asked once.
 
+import { FIELD_KEYS } from "../ai/fields";
 import { type DateOrder, detectDateOrder, normalizeDate } from "../normalize/dates";
 import { type RateUnit, applyRateUnit, detectRateUnit, normalizeRate } from "../normalize/interestRate";
 import { normalizeNumber } from "../normalize/numbers";
@@ -45,10 +46,14 @@ function numberText(value: unknown): string | null {
   return isIssue(result) ? null : result.value;
 }
 
+/** The pledge number column is mapped and is not a plain 1, 2, 3 counter. */
+function pledgeRefUsable(run: Run): boolean {
+  return has(run, "pledge.pledgeRef") && !isPlainCounter(column(run, "pledge.pledgeRef"));
+}
+
 export function pledgeSetup(run: Run): PledgeSetup {
-  let refUsable = has(run, "pledge.pledgeRef");
-  if (refUsable && isPlainCounter(column(run, "pledge.pledgeRef"))) {
-    refUsable = false;
+  const refUsable = pledgeRefUsable(run);
+  if (has(run, "pledge.pledgeRef") && !refUsable) {
     run.notices.set("COUNTER_IGNORED", {
       kind: "COUNTER_IGNORED",
       message: `The column "${header(run, "pledge.pledgeRef")}" is a running number (1, 2, 3 ...), so it is not used as the pledge number.`,
@@ -276,16 +281,27 @@ function buildPledge(run: Run, setup: PledgeSetup, rows: readonly TableRow[], pl
   return pledge;
 }
 
-/** Rows that only add an item to the pledge above them: no name, no date and no amount of their own. */
+const CUSTOMER_KEYS = FIELD_KEYS.filter((key) => key.startsWith("customer."));
+
+/**
+ * Rows that only add an item to a pledge and stage no customer of their own:
+ * a row with no name, no date and no amount (it continues the pledge directly
+ * above it), and a row whose pledge number was already used by an earlier
+ * row and whose customer fields are all blank (it joins that pledge).
+ */
 export function continuationRows(run: Run, layout: StageLayout): Set<number> {
   const out = new Set<number>();
   if (layout !== "ROW_PER_ITEM") return out;
+  const refUsable = pledgeRefUsable(run);
+  const seen = new Set<string>();
   run.rows.forEach((row, i) => {
-    if (i === 0) return;
     const blank = (["customer.name", "pledge.pledgeDate", "pledge.loanAmount"] as const).every((key) =>
       isEmptyCell(cell(run, row, key)),
     );
-    if (blank) out.add(row.rowNumber);
+    const ref = refUsable ? cellText(cell(run, row, "pledge.pledgeRef")) : "";
+    const noCustomer = CUSTOMER_KEYS.every((key) => isEmptyCell(cell(run, row, key)));
+    if ((i > 0 && blank) || (ref !== "" && seen.has(ref) && noCustomer)) out.add(row.rowNumber);
+    if (ref !== "") seen.add(ref);
   });
   return out;
 }
@@ -298,8 +314,20 @@ export function stagePledges(
   continuation: ReadonlySet<number>,
 ): PledgeDraft[] {
   const setup = pledgeSetup(run);
-  const groups: { ref: string; rows: TableRow[]; duplicate: boolean }[] = [];
+  type Group = {
+    ref: string;
+    /** The pledge number as written in the file, or null. */
+    fileRef: string | null;
+    /** The staged customer of the group's first row that has one. */
+    customer: string | undefined;
+    rows: TableRow[];
+    /** The error to put on the pledge when its number is already taken. */
+    duplicate: string | null;
+  };
+  const groups: Group[] = [];
+  const groupOfRow = new Map<number, number>();
   const byKey = new Map<string, number>();
+  const byFileRef = new Map<string, number[]>();
   const usedRefs = new Set<string>();
 
   const fileRef = (row: TableRow): string | null => {
@@ -307,13 +335,29 @@ export function stagePledges(
     const text = cellText(cell(run, row, "pledge.pledgeRef"));
     return text === "" ? null : text;
   };
-  const open = (row: TableRow, wanted: string | null, key: string | null): void => {
+  const open = (row: TableRow, wanted: string | null, key: string | null, message?: string): void => {
     let ref = wanted ?? `row-${row.rowNumber}`;
-    const duplicate = usedRefs.has(ref);
-    if (duplicate) ref = `${ref} (row ${row.rowNumber})`;
+    const taken = usedRefs.has(ref);
+    if (taken) ref = `${ref} (row ${row.rowNumber})`;
     usedRefs.add(ref);
-    if (key !== null) byKey.set(key, groups.length);
-    groups.push({ ref, rows: [row], duplicate });
+    const index = groups.length;
+    groups.push({
+      ref,
+      fileRef: wanted,
+      customer: customerByRow.get(row.rowNumber),
+      rows: [row],
+      duplicate: taken ? (message ?? "This pledge number is already used by an earlier row") : null,
+    });
+    groupOfRow.set(row.rowNumber, index);
+    if (key !== null) byKey.set(key, index);
+    if (wanted !== null) byFileRef.set(wanted, [...(byFileRef.get(wanted) ?? []), index]);
+  };
+  const join = (index: number, row: TableRow): void => {
+    const group = groups[index];
+    if (!group) return;
+    group.rows.push(row);
+    group.customer ??= customerByRow.get(row.rowNumber);
+    groupOfRow.set(row.rowNumber, index);
   };
 
   let groupByFields = false;
@@ -329,40 +373,58 @@ export function stagePledges(
     } else groupByFields = run.answers.groupItemRows;
   }
 
-  for (const row of run.rows) {
-    const last = groups[groups.length - 1];
-    if (layout === "ROW_PER_PLEDGE") {
-      open(row, fileRef(row), null);
-      continue;
-    }
+  run.rows.forEach((row, i) => {
     const ref = fileRef(row);
-    if (continuation.has(row.rowNumber) && last && (ref === null || byKey.get(`ref:${ref}`) === groups.length - 1)) {
-      last.rows.push(row);
-      continue;
+    if (layout === "ROW_PER_PLEDGE") {
+      open(row, ref, null);
+      return;
     }
+    const customer = customerByRow.get(row.rowNumber);
+    const prev = run.rows[i - 1];
+    const above = prev === undefined ? undefined : groupOfRow.get(prev.rowNumber);
+
+    // A continuation row belongs to the pledge of the row directly above it, when the numbers agree.
+    if (continuation.has(row.rowNumber) && above !== undefined && (ref === null || groups[above]?.fileRef === ref)) {
+      join(above, row);
+      return;
+    }
+
+    if (ref !== null) {
+      const candidates = byFileRef.get(ref) ?? [];
+      if (candidates.length === 0) {
+        open(row, ref, null);
+        return;
+      }
+      // No customer of its own: the pledge above if it has this number, else the first with it.
+      // Otherwise the pledge of this number that belongs to the same customer.
+      const target =
+        customer === undefined
+          ? (candidates.find((at) => at === above) ?? candidates[0])
+          : candidates.find((at) => {
+              const owner = groups[at]?.customer;
+              return owner === undefined || owner === customer;
+            });
+      if (target !== undefined) join(target, row);
+      else open(row, ref, null, `Pledge number ${ref} is used by two customers`);
+      return;
+    }
+
     let key: string | null = null;
-    if (ref !== null) key = `ref:${ref}`;
-    else if (groupByFields) {
+    if (groupByFields) {
       const date = cellText(cell(run, row, "pledge.pledgeDate"));
       const amount = numberText(cell(run, row, "pledge.loanAmount")) ?? "";
-      const customer = customerByRow.get(row.rowNumber);
       if (date !== "" && amount !== "" && customer !== undefined) key = `same:${customer}|${date}|${amount}`;
     }
     const at = key === null ? undefined : byKey.get(key);
-    if (at !== undefined) groups[at]?.rows.push(row);
-    else open(row, ref, key);
-  }
+    if (at !== undefined) join(at, row);
+    else open(row, null, key);
+  });
 
   return groups.map((group) => {
     const first = group.rows.find((row) => customerByRow.has(row.rowNumber)) ?? (group.rows[0] as TableRow);
     const pledge = buildPledge(run, setup, group.rows, group.ref, customerByRow.get(first.rowNumber) ?? "");
-    if (group.duplicate) {
-      pledge.issues.push({
-        rowRef: pledge.rowRef,
-        field: "pledgeRef",
-        kind: "error",
-        message: "This pledge number is already used by an earlier row",
-      });
+    if (group.duplicate !== null) {
+      pledge.issues.push({ rowRef: pledge.rowRef, field: "pledgeRef", kind: "error", message: group.duplicate });
     }
     return pledge;
   });
