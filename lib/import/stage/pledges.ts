@@ -14,6 +14,7 @@ import { normalizeText } from "../normalize/text";
 import { type TableRow, cellText } from "../parse";
 import type { ImportIssue } from "../types";
 import { isPlainCounter } from "./columns";
+import type { OpenLines } from "./customers";
 import { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./duration";
 import { type ItemDraft, buildItem } from "./items";
 import { type Draft, type Run, ask, cell, column, has, header, httpsOrDrop, newDraft, take } from "./run";
@@ -349,6 +350,7 @@ export function stagePledges(
   layout: Exclude<StageLayout, "CUSTOMERS_ONLY">,
   customerByRow: ReadonlyMap<number, string>,
   continuation: ReadonlySet<number>,
+  lines: OpenLines,
 ): PledgeDraft[] {
   const setup = pledgeSetup(run);
   type Group = {
@@ -397,6 +399,13 @@ export function stagePledges(
     group.rows.push(row);
     group.customer ??= customerByRow.get(row.rowNumber);
     groupOfRow.set(row.rowNumber, index);
+  };
+
+  // Customers of one name whose "same person?" line is still open: not decided, so a pledge number they share is
+  // not an error yet. The pledge carries a "Needs your check" note instead (below).
+  const onSameOpenLine = (a: string, b: string): boolean => {
+    const line = lines.lineOf.get(a);
+    return line !== undefined && line === lines.lineOf.get(b);
   };
 
   let groupByFields = false;
@@ -451,7 +460,7 @@ export function stagePledges(
           ? (candidates.find((at) => at === above) ?? candidates[0])
           : candidates.find((at) => {
               const owner = groups[at]?.customer;
-              return owner === undefined || owner === customer;
+              return owner === undefined || owner === customer || onSameOpenLine(owner, customer);
             });
       if (target !== undefined) join(target, row);
       else open(row, ref, null, `Pledge number ${ref} is used by two customers`);
@@ -473,6 +482,18 @@ export function stagePledges(
     const first = group.rows.find((row) => customerByRow.has(row.rowNumber)) ?? (group.rows[0] as TableRow);
     const pledge = buildPledge(run, setup, group.rows, group.ref, customerByRow.get(first.rowNumber) ?? "");
     if (group.unplaced) pledge.unplaced = true;
+    const check = lines.checks.find(
+      (c) => c.number === group.fileRef && group.rows.some((row) => c.rows.has(row.rowNumber)),
+    );
+    if (check) {
+      const what = check.differs === "region" ? "town" : check.differs;
+      pledge.issues.push({
+        rowRef: pledge.rowRef,
+        field: "pledgeRef",
+        kind: "check",
+        message: `Same name and same pledge number ${check.number} but a different ${what}. Check whether this is the same person.`,
+      });
+    }
     if (group.duplicate !== null) {
       pledge.issues.push({ rowRef: pledge.rowRef, field: "pledgeRef", kind: "error", message: group.duplicate });
     }

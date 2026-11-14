@@ -127,13 +127,6 @@ export type DuplicatePersonRow = {
   values: string[];
   /** "existing" only: the customers that can be linked to. */
   existing?: { customerId: string; region: string }[];
-  /**
-   * An option of the table to pre-select. Only a suggestion: the line stays
-   * open until the owner answers. Set when the rows share a pledge number.
-   */
-  suggestion?: string;
-  /** Why the suggestion is made, shown beside the line. */
-  evidence?: string;
   rowCount: number;
 };
 
@@ -219,6 +212,8 @@ export type StageCounts = {
   itemTypeDecisions: number;
   /** Questions that sit on a single row. */
   rowQuestions: number;
+  /** Rows marked "Needs your check" (kind "check"): blocking, but answered through a step, not counted as one. */
+  needsCheck: number;
   /** Steps for the owner: file-wide steps plus row questions. */
   steps: number;
   /** Individual decisions: every line of every table, every plain question, every row question. */

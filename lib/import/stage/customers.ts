@@ -24,7 +24,6 @@ export const REGION_OPTIONS = [
 ];
 export const ADDRESS_OPTIONS = ["Use the customer's region as the address", "One address for all customers"];
 export const SAME_PERSON_OPTIONS = ["Same person", "Different people"];
-const SAME_PERSON = "Same person";
 export const EXISTING_OPTIONS = ["Link to the existing customer", "Create a new customer"];
 export const LINKED_NOTICE = "Linked to an existing customer; this file's customer details are ignored.";
 export const INVALID_MOBILE_OPTIONS = ["Yes, import them without a mobile", "No, I will fix the numbers"];
@@ -300,45 +299,54 @@ function merge(rows: readonly CustomerRow[], customerRef: string): CustomerDraft
  * Splits the rows of one name into the people they are. A name still to be
  * decided becomes one line of the "Possible duplicate people" table.
  */
-/**
- * Groups that share a pledge number (one-row-per-item files): the number is
- * evidence of one person. Returns the groups joined where they share a
- * number, and the first shared number (null when none is shared).
- */
-function joinBySharedNumber(
-  groups: readonly CustomerRow[][],
-  numberOf: ReadonlyMap<number, string>,
-): { groups: CustomerRow[][]; shared: string | null } {
-  const parent = groups.map((_, i) => i);
-  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i] ?? i)));
-  const seen = new Map<string, number>();
-  let shared: string | null = null;
+/** Same name and same pledge number, but the rows differ in the town, address or mobile. */
+export type PersonCheck = { number: string; differs: "region" | "address" | "mobile"; rows: ReadonlySet<number> };
+
+/** What is still undecided about people, for the pledge step. Never an answer. */
+export type OpenLines = {
+  /** customerRef -> subject of the open region line the customer is on. */
+  lineOf: ReadonlyMap<string, string>;
+  checks: PersonCheck[];
+};
+
+type NameInfo = { regionLine: string | null; checks: PersonCheck[] };
+
+/** Pledge numbers carried by rows of two or more of the groups (the groups are told apart by town). */
+function sharedAcross(groups: readonly CustomerRow[][], numberOf: ReadonlyMap<number, string>): PersonCheck[] {
+  const where = new Map<string, { groups: Set<number>; rows: Set<number> }>();
   groups.forEach((group, i) => {
     for (const row of group) {
       const number = numberOf.get(row.rowNumber);
       if (number === undefined) continue;
-      const at = seen.get(number);
-      if (at === undefined) seen.set(number, i);
-      else if (find(at) !== find(i)) {
-        parent[find(i)] = find(at);
-        shared ??= number;
-      } else if (at !== i) shared ??= number;
+      const entry = where.get(number) ?? { groups: new Set<number>(), rows: new Set<number>() };
+      entry.groups.add(i);
+      entry.rows.add(row.rowNumber);
+      where.set(number, entry);
     }
   });
-  const joined = new Map<number, CustomerRow[]>();
-  groups.forEach((group, i) => joined.set(find(i), [...(joined.get(find(i)) ?? []), ...group]));
-  return {
-    groups: [...joined.values()]
-      .map((group) => [...group].sort((x, y) => x.rowNumber - y.rowNumber))
-      .sort((x, y) => firstRow(x) - firstRow(y)),
-    shared,
-  };
+  return [...where].filter(([, e]) => e.groups.size > 1).map(([number, e]) => ({ number, differs: "region", rows: e.rows }));
 }
 
-const evidenceFor = (shared: string | null) =>
-  shared === null ? {} : { suggestion: SAME_PERSON, evidence: `Both are on pledge number ${shared}` };
+/** Pledge numbers carried by rows that hold two different non-blank values of the differing field. */
+function conflicting(
+  rows: readonly CustomerRow[],
+  numberOf: ReadonlyMap<number, string>,
+  differs: "address" | "mobile",
+): PersonCheck[] {
+  const where = new Map<string, { values: Set<string>; rows: Set<number> }>();
+  for (const row of rows) {
+    const number = numberOf.get(row.rowNumber);
+    if (number === undefined) continue;
+    const entry = where.get(number) ?? { values: new Set<string>(), rows: new Set<number>() };
+    const value = differs === "address" ? row.addressKey : (row.mobile ?? "");
+    if (value !== "") entry.values.add(value);
+    entry.rows.add(row.rowNumber);
+    where.set(number, entry);
+  }
+  return [...where].filter(([, e]) => e.values.size > 1).map(([number, e]) => ({ number, differs, rows: e.rows }));
+}
 
-function splitName(run: Run, rows: CustomerRow[], numberOf: ReadonlyMap<number, string>): CustomerRow[][] {
+function splitName(run: Run, rows: CustomerRow[], numberOf: ReadonlyMap<number, string>, info: NameInfo): CustomerRow[][] {
   const name = rows[0]?.name ?? "";
   const byRegion = groupBy(rows, (row) => row.regionKey);
 
@@ -347,17 +355,17 @@ function splitName(run: Run, rows: CustomerRow[], numberOf: ReadonlyMap<number, 
     const answer = run.answers.samePerson?.[subject];
     if (answer === true) return [rows];
     if (answer === undefined) {
-      // Kept apart until the owner decides, except where a shared pledge number says it is one person.
-      const joined = joinBySharedNumber([...byRegion.values()], numberOf);
+      // Kept apart until the owner decides. A shared pledge number is not an answer: it only marks the rows.
       run.duplicates.set(subject, {
         subject,
         name,
         differs: "region",
         values: [...byRegion.values()].map((group) => String(group[0]?.data.region ?? "")),
         rowCount: rows.length,
-        ...evidenceFor(joined.shared),
       });
-      return joined.groups;
+      info.regionLine = subject;
+      info.checks.push(...sharedAcross([...byRegion.values()], numberOf));
+      return [...byRegion.values()];
     }
   }
   // Different people (or one region): a row with no region joins the earliest region.
@@ -391,15 +399,8 @@ function splitName(run: Run, rows: CustomerRow[], numberOf: ReadonlyMap<number, 
         seen.add(key);
         values.push(String((byAddress ? row.data.address : row.mobile) ?? ""));
       }
-      const byKey = [...groupBy(group, (row) => `${row.addressKey}|${row.mobile ?? ""}`).values()];
-      run.duplicates.set(subject, {
-        subject,
-        name,
-        differs: byAddress ? "address" : "mobile",
-        values,
-        rowCount: group.length,
-        ...evidenceFor(joinBySharedNumber(byKey, numberOf).shared),
-      });
+      run.duplicates.set(subject, { subject, name, differs: byAddress ? "address" : "mobile", values, rowCount: group.length });
+      info.checks.push(...conflicting(group, numberOf, byAddress ? "address" : "mobile"));
     }
     out.push(group);
   }
@@ -414,10 +415,12 @@ export function stageCustomers(
   run: Run,
   rows: readonly TableRow[],
   numberOf: ReadonlyMap<number, string> = new Map(),
-): { customers: CustomerDraft[]; customerByRow: Map<number, string> } {
+): { customers: CustomerDraft[]; customerByRow: Map<number, string>; openLines: OpenLines } {
   const read = rows.map((row) => readRow(run, row));
   const customers: CustomerDraft[] = [];
   const used = new Map<string, number>();
+  const lineOf = new Map<string, string>();
+  const checks: PersonCheck[] = [];
 
   const add = (group: readonly CustomerRow[], baseRef: string) => {
     const count = (used.get(baseRef) ?? 0) + 1;
@@ -433,8 +436,12 @@ export function stageCustomers(
   );
   for (const [nameKey, group] of named) {
     const existing = run.context.existingCustomers.filter((c) => c.nameKey === nameKey);
-    for (const person of splitName(run, group, numberOf)) {
+    const info: NameInfo = { regionLine: null, checks: [] };
+    const people = splitName(run, group, numberOf, info);
+    checks.push(...info.checks);
+    for (const person of people) {
       const customer = add(person, nameKey);
+      if (info.regionLine !== null) lineOf.set(customer.customerRef, info.regionLine);
       if (existing.length === 0) continue;
       const subject = existingCustomerSubject(person[0]?.rowNumber ?? 0);
       const answer = run.answers.existingCustomers?.[subject];
@@ -477,5 +484,5 @@ export function stageCustomers(
   for (const customer of customers) {
     for (const n of customer.rowNumbers) customerByRow.set(n, customer.customerRef);
   }
-  return { customers, customerByRow };
+  return { customers, customerByRow, openLines: { lineOf, checks } };
 }

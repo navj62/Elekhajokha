@@ -1,6 +1,7 @@
 // Regressions from the Phase 3 review: each test is the reviewer's example.
 
 import { describe, expect, it } from "vitest";
+import type { CellValue } from "../../../lib/import/parse";
 import { samePersonAddressSubject, samePersonRegionSubject } from "../../../lib/import/stage";
 import { FULL_HEADERS, FULL_MAPPING, fullRow, mapping, stage, table } from "./helpers";
 
@@ -520,72 +521,110 @@ describe("mobile question: invalid mobiles of linked customers are not counted",
   });
 });
 
-describe("proposal A: a shared pledge number suggests 'Same person' while the line is open", () => {
+describe("unsure about a person: nothing is pre-selected, the rows say 'Needs your check'", () => {
   const line = (r: ReturnType<typeof stage>) => r.openQuestions.find((q) => q.id === "DUPLICATE_PEOPLE")?.peopleRows ?? [];
-  const sameRow = (over: Record<string, string | null>) => fullRow({ Item: "Chain", ...over });
+  const chain = (over: Record<string, string | null>) => fullRow({ Item: "Chain", ...over });
+  const checks = (r: ReturnType<typeof stage>) =>
+    r.pledges.flatMap((p) => p.issues.filter((i) => i.kind === "check").map((i) => [i.rowRef, i.field, i.message]));
+  const withMobile = (cells: CellValue[], mobile: string | null): CellValue[] => [...cells, mobile];
+  const mobileHeaders = [...FULL_HEADERS, "Mobile"];
+  const mobileMapping = mapping("ROW_PER_ITEM", { ...FULL_MAPPING, "customer.mobile": "Mobile" });
 
-  for (const [what, town] of [["a blank town", null], ["a different town", "Sanawad"]] as const) {
-    it(`${what}: one customer and one pledge, no pledge-number error, line pre-selected`, () => {
-      const r = stage(table(FULL_HEADERS, [fullRow(), sameRow({ Town: town })]), perItem);
-      expect(r.pledges.map((p) => [p.rowNumbers, p.issues])).toEqual([[[2, 3], []]]);
-      expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2, 3]]);
-      expect(r.counts.errors).toBe(0);
-      expect(line(r).map((row) => [row.differs, row.subject, row.suggestion, row.evidence])).toEqual([
-        ["region", samePersonRegionSubject(2), "Same person", "Both are on pledge number A-101"],
-      ]);
-      // Still one open decision: the owner confirms.
-      expect(r.counts).toMatchObject({ steps: 1, decisions: 1 });
-    });
-  }
+  it("Khargone and Sanawad on A-101: no suggestion, one note, no 'used by two customers' error", () => {
+    const r = stage(table(FULL_HEADERS, [fullRow(), chain({ Town: "Sanawad" })]), perItem);
+    expect(line(r)).toEqual([
+      { subject: samePersonRegionSubject(2), name: "Ramesh Barde", differs: "region", values: ["Khargone", "Sanawad"], rowCount: 2 },
+    ]);
+    expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2], [3]]);
+    expect(r.pledges.map((p) => [p.rowNumbers, p.issues.filter((i) => i.kind === "error")])).toEqual([[[2, 3], []]]);
+    expect(checks(r)).toEqual([
+      [
+        "pledge:2",
+        "pledgeRef",
+        "Same name and same pledge number A-101 but a different town. Check whether this is the same person.",
+      ],
+    ]);
+    expect(r.counts).toMatchObject({ errors: 0, steps: 1, decisions: 1, needsCheck: 1 });
+  });
 
-  it("answered 'Different': two customers, and the pledge number error appears", () => {
-    const t = table(FULL_HEADERS, [fullRow(), sameRow({ Town: "Sanawad" })]);
+  it("answered 'Same person': one customer, one pledge, no note", () => {
+    const t = table(FULL_HEADERS, [fullRow(), chain({ Town: "Sanawad" })]);
+    const r = stage(t, perItem, { samePerson: { [samePersonRegionSubject(2)]: true } });
+    expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2, 3]]);
+    expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2, 3]]);
+    expect(r.counts).toMatchObject({ errors: 0, steps: 0, needsCheck: 0 });
+  });
+
+  it("answered 'Different people': two customers, two pledges, the 'used by two customers' error, no note", () => {
+    const t = table(FULL_HEADERS, [fullRow(), chain({ Town: "Sanawad" })]);
     const r = stage(t, perItem, { samePerson: { [samePersonRegionSubject(2)]: false } });
     expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2], [3]]);
     expect(r.pledges.map((p) => [p.rowNumbers, p.issues.map((i) => i.message)])).toEqual([
       [[2], []],
       [[3], ["Pledge number A-101 is used by two customers"]],
     ]);
+    expect(r.counts).toMatchObject({ errors: 1, needsCheck: 0 });
   });
 
-  it("answered 'Same person': one customer, one pledge, nothing open", () => {
-    const t = table(FULL_HEADERS, [fullRow(), sameRow({ Town: "Sanawad" })]);
-    const r = stage(t, perItem, { samePerson: { [samePersonRegionSubject(2)]: true } });
-    expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2, 3]]);
-    expect(r.counts).toMatchObject({ customers: 1, steps: 0, errors: 0 });
-  });
-
-  it("no shared number: kept apart and not suggested", () => {
-    const r = stage(table(FULL_HEADERS, [fullRow(), sameRow({ No: "A-102", Town: "Sanawad" })]), perItem);
+  it("a blank town is a different town too: separate customers, one note", () => {
+    const r = stage(table(FULL_HEADERS, [fullRow(), chain({ Town: null })]), perItem);
     expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2], [3]]);
-    expect(line(r).map((row) => row.suggestion)).toEqual([undefined]);
-    expect(r.counts.errors).toBe(0);
+    expect(checks(r)).toHaveLength(1);
+    // The row with no town still has its own "town is required" error; there is no pledge-number error.
+    expect(r.pledges.flatMap((p) => p.issues.filter((i) => i.kind === "error"))).toEqual([]);
+    expect(r.customers.flatMap((c) => c.issues.map((i) => i.field))).toEqual(["region"]);
   });
 
-  it("only the towns joined by a shared number are merged", () => {
-    const r = stage(
-      table(FULL_HEADERS, [fullRow(), sameRow({ Town: "Sanawad" }), sameRow({ No: "A-103", Town: "Indore" })]),
-      perItem,
-    );
-    expect(r.customers.map((c) => [c.rowNumbers, c.data.region])).toEqual([
-      [[2, 3], "Khargone"],
-      [[4], "Indore"],
+  it("Khargone and Sanawad on A-101, Indore on A-103: Indore is never merged unless the owner says so", () => {
+    const t = table(FULL_HEADERS, [fullRow(), chain({ Town: "Sanawad" }), chain({ No: "A-103", Town: "Indore" })]);
+    const open = stage(t, perItem);
+    expect(line(open).map((row) => Object.keys(row).sort())).toEqual([["differs", "name", "rowCount", "subject", "values"]]);
+    expect(open.customers.map((c) => [c.rowNumbers, c.data.region])).toEqual([[[2], "Khargone"], [[3], "Sanawad"], [[4], "Indore"]]);
+    expect(open.pledges.map((p) => p.rowNumbers)).toEqual([[2, 3], [4]]);
+    expect(checks(open).map((c) => c[0])).toEqual(["pledge:2"]); // A-103 has no note
+    // Only the owner's explicit "same person" on the line merges rows.
+    const same = stage(t, perItem, { samePerson: { [samePersonRegionSubject(2)]: true } });
+    expect(same.customers.map((c) => c.rowNumbers)).toEqual([[2, 3, 4]]);
+    const different = stage(t, perItem, { samePerson: { [samePersonRegionSubject(2)]: false } });
+    expect(different.customers.map((c) => c.rowNumbers)).toEqual([[2], [3], [4]]);
+  });
+
+  it("…210 and no mobile on A-101, …211 on A-102: nothing pre-selected, no note", () => {
+    const t = table(mobileHeaders, [
+      withMobile(fullRow({ No: "A-101" }), "9876543210"),
+      withMobile(chain({ No: "A-101" }), null),
+      withMobile(fullRow({ No: "A-102" }), "9876543211"),
     ]);
-    expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2, 3], [4]]);
+    const r = stage(t, mobileMapping);
+    expect(line(r).map((row) => [row.differs, "suggestion" in row, "evidence" in row])).toEqual([["mobile", false, false]]);
+    expect(checks(r)).toEqual([]);
+    expect(r.counts).toMatchObject({ errors: 0, needsCheck: 0, steps: 1, decisions: 1 });
   });
 
-  it("address or mobile differs under one shared number: same line, suggested", () => {
-    const r = stage(table(FULL_HEADERS, [fullRow(), sameRow({ Address: "Station Road" })]), perItem);
+  it("two different mobiles on one pledge number: one note naming the mobile", () => {
+    const t = table(mobileHeaders, [
+      withMobile(fullRow({ No: "A-101" }), "9876543210"),
+      withMobile(chain({ No: "A-101" }), "9876543211"),
+    ]);
+    const r = stage(t, mobileMapping);
     expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2, 3]]);
-    expect(line(r).map((row) => [row.differs, row.subject, row.suggestion])).toEqual([
-      ["address", samePersonAddressSubject(2), "Same person"],
+    expect(checks(r).map((c) => c[2])).toEqual([
+      "Same name and same pledge number A-101 but a different mobile. Check whether this is the same person.",
+    ]);
+    expect(stage(t, mobileMapping, { samePerson: { [samePersonAddressSubject(2)]: true } }).counts.needsCheck).toBe(0);
+  });
+
+  it("a different address on one pledge number: one note naming the address", () => {
+    const r = stage(table(FULL_HEADERS, [fullRow(), chain({ Address: "Station Road" })]), perItem);
+    expect(checks(r).map((c) => c[2])).toEqual([
+      "Same name and same pledge number A-101 but a different address. Check whether this is the same person.",
     ]);
     expect(r.counts.errors).toBe(0);
   });
 
-  it("one row per pledge: a repeated number is still just a duplicate, no suggestion", () => {
+  it("one row per pledge: a repeated number is a duplicate, with no note", () => {
     const r = stage(table(FULL_HEADERS, [fullRow(), fullRow({ Town: "Sanawad" })]), mapping("ROW_PER_PLEDGE", FULL_MAPPING));
-    expect(line(r).map((row) => row.suggestion)).toEqual([undefined]);
+    expect(checks(r)).toEqual([]);
     expect(r.pledges[1]?.issues.map((i) => i.message)).toEqual(["This pledge number is already used by an earlier row"]);
   });
 });

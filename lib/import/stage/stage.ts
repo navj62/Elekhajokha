@@ -139,7 +139,7 @@ export function stageImport(input: StageInput): StageResult {
     rowPledgeNumbers(run, effective),
   );
   const pledgeDrafts =
-    effective === "CUSTOMERS_ONLY" ? [] : stagePledges(run, effective, staged.customerByRow, continuation);
+    effective === "CUSTOMERS_ONLY" ? [] : stagePledges(run, effective, staged.customerByRow, continuation, staged.openLines);
 
   for (const customer of staged.customers) validateCustomer(customer);
   for (const pledge of pledgeDrafts) validatePledge(pledge);
@@ -184,6 +184,7 @@ export function stageImport(input: StageInput): StageResult {
       fileQuestions: openQuestions.length,
       itemTypeDecisions: [...run.itemSetup.values()].filter((row) => row.needsType).length,
       rowQuestions,
+      needsCheck: issues.filter((issue) => issue.kind === "check").length,
       steps: openQuestions.length + rowQuestions,
       decisions,
       notices: notices.length,

@@ -27,6 +27,11 @@ describe("ImportIssueSchema", () => {
     expect(ImportIssueSchema.parse(question)).toEqual(question);
   });
 
+  it("accepts a 'Needs your check' issue", () => {
+    const check: ImportIssue = { rowRef: "pledge:2", field: "pledgeRef", kind: "check", message: "Check whether this is the same person." };
+    expect(ImportIssueSchema.parse(check)).toEqual(check);
+  });
+
   it("accepts a list, including an empty one", () => {
     expect(ImportIssueListSchema.parse([])).toEqual([]);
     expect(ImportIssueListSchema.parse([error, question])).toHaveLength(2);
