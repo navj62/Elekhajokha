@@ -5,4 +5,4 @@ export { cleanItemText, findLabel, looksLikeSeveralItems, matchCatalogue, sugges
 export { detectMetal } from "./metal";
 export { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./duration";
 export { deriveStatus, readStatusWord } from "./status";
-export { lastAddressPart, samePersonAddressSubject, samePersonRegionSubject } from "./customers";
+export { existingCustomerSubject, lastAddressPart, samePersonAddressSubject, samePersonRegionSubject } from "./customers";

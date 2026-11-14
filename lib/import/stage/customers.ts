@@ -64,12 +64,28 @@ export function lastAddressPart(address: string): string {
   return parts[parts.length - 1] ?? address.trim();
 }
 
-export function samePersonRegionSubject(nameKey: string): string {
-  return `region:${nameKey}`;
+/*
+ * Answer keys. Every customer answer is keyed by a stable anchor: the first
+ * sheet row of the group it is about. Positions ("#2") and derived values (a
+ * region taken from the address) are never part of a key, so an answer stays
+ * with its rows when another answer splits or merges groups: when a group
+ * splits, the answer follows the sub-group that holds its anchor row, which is
+ * always that sub-group's first row.
+ */
+
+/** "Same person?" for one name written with different regions. Anchor: the name's first row. */
+export function samePersonRegionSubject(anchorRow: number): string {
+  return `region:${anchorRow}`;
 }
 
-export function samePersonAddressSubject(nameKey: string, regionKey: string): string {
-  return `address:${nameKey}|${regionKey}`;
+/** "Same person?" for one name and region with different addresses or mobiles. Anchor: the group's first row. */
+export function samePersonAddressSubject(anchorRow: number): string {
+  return `address:${anchorRow}`;
+}
+
+/** Link-or-create for a name that matches an existing customer: the customer's rowRef. */
+export function existingCustomerSubject(anchorRow: number): string {
+  return `customer:${anchorRow}`;
 }
 
 function readRow(run: Run, row: TableRow): CustomerRow {
@@ -178,10 +194,11 @@ function readRow(run: Run, row: TableRow): CustomerRow {
     rowNumber: row.rowNumber,
     name,
     nameKey: name === null ? null : normalizeNameKey(name),
-    // A region that is pending, or is one value for every row, tells rows apart
-    // by nothing. Leaving it out keeps the "same person?" keys the same before
-    // and after the owner answers the region step.
-    regionKey: !hasRegion && (draft.pending.has("region") || run.answers.region?.mode === "ONE") ? "" : looseKey(region),
+    // Only a region written in the file tells people apart. A region that is
+    // pending, one value for all, or taken from the address says nothing the
+    // address does not, so it never splits a name: different addresses are
+    // the "same person?" line, whatever the region answer is.
+    regionKey: hasRegion ? looseKey(region) : "",
     addressKey: looseKey(address),
     mobile,
   };
@@ -233,12 +250,12 @@ function merge(rows: readonly CustomerRow[], customerRef: string): CustomerDraft
  * Splits the rows of one name into the people they are. A name still to be
  * decided becomes one line of the "Possible duplicate people" table.
  */
-function splitName(run: Run, nameKey: string, rows: CustomerRow[]): CustomerRow[][] {
+function splitName(run: Run, rows: CustomerRow[]): CustomerRow[][] {
   const name = rows[0]?.name ?? "";
   const byRegion = groupBy(rows, (row) => row.regionKey);
 
   if (byRegion.size > 1) {
-    const subject = samePersonRegionSubject(nameKey);
+    const subject = samePersonRegionSubject(rows[0]?.rowNumber ?? 0);
     const answer = run.answers.samePerson?.[subject];
     if (answer === true) return [rows];
     if (answer === undefined) {
@@ -255,14 +272,14 @@ function splitName(run: Run, nameKey: string, rows: CustomerRow[]): CustomerRow[
   }
 
   const out: CustomerRow[][] = [];
-  for (const [regionKey, group] of byRegion) {
+  for (const group of byRegion.values()) {
     const addresses = distinct(group.map((row) => row.addressKey));
     const mobiles = distinct(group.map((row) => row.mobile ?? ""));
     if (addresses.length <= 1 && mobiles.length <= 1) {
       out.push(group);
       continue;
     }
-    const subject = samePersonAddressSubject(nameKey, regionKey);
+    const subject = samePersonAddressSubject(group[0]?.rowNumber ?? 0);
     const answer = run.answers.samePerson?.[subject];
     if (answer === false) {
       out.push(...groupBy(group, (row) => `${row.addressKey}|${row.mobile ?? ""}`).values());
@@ -312,16 +329,17 @@ export function stageCustomers(
   );
   for (const [nameKey, group] of named) {
     const existing = run.context.existingCustomers.filter((c) => c.nameKey === nameKey);
-    for (const person of splitName(run, nameKey, group)) {
+    for (const person of splitName(run, group)) {
       const customer = add(person, nameKey);
       if (existing.length === 0) continue;
-      const answer = run.answers.existingCustomers?.[customer.customerRef];
+      const subject = existingCustomerSubject(person[0]?.rowNumber ?? 0);
+      const answer = run.answers.existingCustomers?.[subject];
       if (answer?.action === "LINK" && existing.some((c) => c.id === answer.customerId)) {
         customer.link = { customerId: answer.customerId };
       } else if (answer?.action !== "CREATE") {
         // Always asked, never guessed: one line of the "Possible duplicate people" table.
-        run.duplicates.set(`existing:${customer.customerRef}`, {
-          subject: customer.customerRef,
+        run.duplicates.set(`existing:${subject}`, {
+          subject,
           name: String(customer.data.name ?? ""),
           differs: "existing",
           values: existing.map((c) => c.region),

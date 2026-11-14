@@ -453,7 +453,7 @@ describe("customers", () => {
     expect(r.counts.customers).toBe(2);
     expect(r.customers.map((c) => c.customerRef)).toEqual(["meena bhatt", "meena bhatt #2"]);
     expect(r.customers.flatMap((c) => c.issues)).toEqual([]);
-    const subject = samePersonRegionSubject("meena bhatt");
+    const subject = samePersonRegionSubject(2);
     expect(questionIds(r)).toEqual(["DUPLICATE_PEOPLE"]);
     expect(r.openQuestions[0]?.peopleRows).toEqual([
       { subject, name: "Meena Bhatt", differs: "region", values: ["Nepanagar", "Dewas"], rowCount: 2 },
@@ -477,8 +477,8 @@ describe("customers", () => {
       ["address", ["Main Road", "Station Road"]],
       ["mobile", ["9876543210", "9876543211"]],
     ]);
-    const meena = samePersonAddressSubject("meena bhatt", "dewas");
-    const anil = samePersonAddressSubject("anil joshi", "dewas");
+    const meena = samePersonAddressSubject(2);
+    const anil = samePersonAddressSubject(4);
     expect(stage(t, m, { samePerson: { [meena]: true, [anil]: true } }).counts).toMatchObject({ customers: 2, steps: 0 });
     expect(stage(t, m, { samePerson: { [meena]: false, [anil]: false } }).counts).toMatchObject({ customers: 4, steps: 0 });
     expect(stage(t, m, { samePerson: { [meena]: false } }).counts).toMatchObject({ customers: 3, steps: 1, decisions: 1 });
@@ -505,7 +505,7 @@ describe("customers", () => {
       expect(questionIds(r)).toEqual(["DUPLICATE_PEOPLE"]);
       expect(r.openQuestions[0]?.peopleRows).toEqual([
         {
-          subject: "meena bhatt",
+          subject: "customer:2",
           name: "Meena Bhatt",
           differs: "existing",
           values: ["Indore", "Dewas"],
@@ -516,7 +516,7 @@ describe("customers", () => {
           rowCount: 2,
         },
         {
-          subject: "anil joshi",
+          subject: "customer:4",
           name: "Anil Joshi",
           differs: "existing",
           values: ["Dewas"],
@@ -530,20 +530,20 @@ describe("customers", () => {
     });
 
     it("link, new, and an id that is not one of the matches", () => {
-      const linked = stage(t, m, { existingCustomers: { "meena bhatt": { action: "LINK", customerId: "cust-2" }, "anil joshi": { action: "CREATE" } } }, existing);
+      const linked = stage(t, m, { existingCustomers: { "customer:2": { action: "LINK", customerId: "cust-2" }, "customer:4": { action: "CREATE" } } }, existing);
       expect(linked.customers.map((c) => c.link)).toEqual([{ customerId: "cust-2" }, null, null]);
       expect(linked.counts).toMatchObject({ customers: 3, customersLinked: 1, steps: 0, decisions: 0 });
       // Another shop's customer id, or any id that is not a match for this name, is not accepted.
-      const wrong = stage(t, m, { existingCustomers: { "meena bhatt": { action: "LINK", customerId: "cust-3" } } }, existing);
+      const wrong = stage(t, m, { existingCustomers: { "customer:2": { action: "LINK", customerId: "cust-3" } } }, existing);
       expect(wrong.customers[0]?.link).toBeNull();
-      expect(wrong.openQuestions[0]?.peopleRows?.map((row) => row.subject)).toEqual(["meena bhatt", "anil joshi"]);
+      expect(wrong.openQuestions[0]?.peopleRows?.map((row) => row.subject)).toEqual(["customer:2", "customer:4"]);
     });
 
     it("a linked customer is not validated: the existing record is not changed", () => {
       const sparse = table(headers, [["Meena Bhatt", null, null, null]]);
-      const open = stage(sparse, m, { existingCustomers: { "meena bhatt": { action: "CREATE" } } }, existing);
+      const open = stage(sparse, m, { existingCustomers: { "customer:2": { action: "CREATE" } } }, existing);
       expect(open.customers[0]?.issues.map((i) => i.field)).toEqual(["region", "address"]);
-      const linked = stage(sparse, m, { existingCustomers: { "meena bhatt": { action: "LINK", customerId: "cust-1" } } }, existing);
+      const linked = stage(sparse, m, { existingCustomers: { "customer:2": { action: "LINK", customerId: "cust-1" } } }, existing);
       expect(linked.customers[0]?.issues).toEqual([]);
     });
 
@@ -554,20 +554,20 @@ describe("customers", () => {
       ]);
       const r = stage(both, m, {}, existing);
       expect(r.openQuestions[0]?.peopleRows?.map((row) => [row.differs, row.subject])).toEqual([
-        ["region", samePersonRegionSubject("meena bhatt")],
-        ["existing", "meena bhatt"],
-        ["existing", "meena bhatt #2"],
+        ["region", samePersonRegionSubject(2)],
+        ["existing", "customer:2"],
+        ["existing", "customer:3"],
       ]);
       expect(r.counts).toMatchObject({ steps: 1, decisions: 3 });
-      const merged = stage(both, m, { samePerson: { [samePersonRegionSubject("meena bhatt")]: true } }, existing);
-      expect(merged.openQuestions[0]?.peopleRows?.map((row) => [row.differs, row.subject, row.rowCount])).toEqual([["existing", "meena bhatt", 2]]);
+      const merged = stage(both, m, { samePerson: { [samePersonRegionSubject(2)]: true } }, existing);
+      expect(merged.openQuestions[0]?.peopleRows?.map((row) => [row.differs, row.subject, row.rowCount])).toEqual([["existing", "customer:2", 2]]);
     });
 
     it("pledges of a linked customer keep its customerRef", () => {
       const r = stage(
         table(FULL_HEADERS, [fullRow({ Name: "Meena Bhatt" })]),
         mapping("ROW_PER_PLEDGE", FULL_MAPPING),
-        { existingCustomers: { "meena bhatt": { action: "LINK", customerId: "cust-1" } } },
+        { existingCustomers: { "customer:2": { action: "LINK", customerId: "cust-1" } } },
         existing,
       );
       expect(r.customers[0]?.link).toEqual({ customerId: "cust-1" });

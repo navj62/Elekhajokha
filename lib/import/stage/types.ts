@@ -69,7 +69,10 @@ export type FileAnswers = {
   statusValues?: Record<string, StagedStatus>;
   /** "Possible duplicate people" answers, keyed by the line's `subject`. */
   samePerson?: Record<string, boolean>;
-  /** Link-or-create answers for names that match an existing customer, keyed by customerRef. */
+  /**
+   * Link-or-create answers for names that match an existing customer, keyed by
+   * the customer's anchor (existingCustomerSubject: "customer:<first sheet row>").
+   */
   existingCustomers?: Record<string, ExistingCustomerAnswer>;
 };
 
@@ -113,9 +116,9 @@ export type ItemSetupRow = {
  */
 export type DuplicatePersonRow = {
   /**
-   * Key of the answer: FileAnswers.samePerson for "region" / "address" /
-   * "mobile" lines; FileAnswers.existingCustomers (the customerRef) for
-   * "existing" lines.
+   * Key of the answer, anchored on the first sheet row of the group:
+   * FileAnswers.samePerson for "region" / "address" / "mobile" lines;
+   * FileAnswers.existingCustomers ("customer:<row>") for "existing" lines.
    */
   subject: string;
   name: string;
