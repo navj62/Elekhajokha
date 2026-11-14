@@ -629,30 +629,67 @@ describe("unsure about a person: nothing is pre-selected, the rows say 'Needs yo
   });
 });
 
-describe("proposal C: an item whose pledge number belongs to two customers is an error, not a guess", () => {
+describe("an item whose pledge number belongs to two customers is an unplaced item, not a pledge", () => {
   const blankCustomer = { Name: null, Town: null, Address: null };
   const MESSAGE = "Pledge number A-101 belongs to two customers. Choose which pledge this item belongs to.";
+  const base = () => [
+    fullRow({ No: "A-101" }),
+    fullRow({ No: "A-101", Name: "Suresh Patel" }),
+    fullRow({ No: "A-102", Name: "Lata Kushwaha" }),
+  ];
+  const chain = (over: Record<string, string | null> = {}) => fullRow({ No: "A-101", ...blankCustomer, Item: "Chain", ...over });
 
-  it("the item stays out of both pledges and carries the error", () => {
-    const r = stage(
-      table(FULL_HEADERS, [
-        fullRow({ No: "A-101" }),
-        fullRow({ No: "A-101", Name: "Suresh Patel" }),
-        fullRow({ No: "A-102", Name: "Lata Kushwaha" }),
-        fullRow({ No: "A-101", ...blankCustomer, Item: "Chain" }),
-      ]),
-      perItem,
-    );
+  it("the C example: 3 real pledges, 1 unplaced item", () => {
+    const r = stage(table(FULL_HEADERS, [...base(), chain()]), perItem);
     expect(r.pledges.map((p) => [p.rowNumbers, p.items.map((i) => i.data.itemType)])).toEqual([
       [[2], ["Ring"]],
       [[3], ["Ring"]],
       [[4], ["Ring"]],
-      [[5], ["Chain"]],
     ]);
-    // The unplaced row has the one error, not a string of "required" errors; no phantom customer.
-    expect(r.pledges[3]?.issues.map((i) => [i.rowRef, i.field, i.message])).toEqual([["pledge:5", "pledgeRef", MESSAGE]]);
+    expect(r.unplacedItems.map((u) => [u.rowRef, u.rowNumber, u.pledgeRef, u.data.itemType])).toEqual([
+      ["item:5", 5, "A-101", "Chain"],
+    ]);
+    expect(r.unplacedItems[0]?.issues.map((i) => [i.rowRef, i.field, i.kind, i.message])).toEqual([["item:5", "pledgeRef", "error", MESSAGE]]);
     expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2], [3], [4]]);
-    expect(r.counts.errors).toBe(2); // this one, and "used by two customers" on Suresh's pledge
+    expect(r.counts).toMatchObject({ pledges: 3, items: 3, unplacedItems: 1, errors: 2 }); // this one + "used by two customers"
+  });
+
+  it("a later row of A-101 cannot join it: Mahesh's reuse is its own pledge with its own error", () => {
+    const r = stage(table(FULL_HEADERS, [...base(), chain(), fullRow({ No: "A-103", Name: "Lata Kushwaha" }), fullRow({ No: "A-101", Name: "Mahesh Verma", Item: "Pendant" })]), perItem);
+    expect(r.unplacedItems.map((u) => [u.rowNumber, u.data.itemType])).toEqual([[5, "Chain"]]);
+    expect(r.pledges.map((p) => [p.pledgeRef, p.customerRef, p.rowNumbers, p.issues.map((i) => i.message)])).toEqual([
+      ["A-101", "ramesh barde", [2], []],
+      ["A-101 (row 3)", "suresh patel", [3], ["Pledge number A-101 is used by two customers"]],
+      ["A-102", "lata kushwaha", [4], []],
+      ["A-103", "lata kushwaha", [6], []],
+      ["A-101 (row 7)", "mahesh verma", [7], ["Pledge number A-101 is used by two customers"]],
+    ]);
+    expect(r.counts).toMatchObject({ pledges: 5, unplacedItems: 1, errors: 3 });
+  });
+
+  it("blank weights and purity: those errors show beside the placement error", () => {
+    const r = stage(table(FULL_HEADERS, [...base(), chain({ Gross: null, Net: null, Purity: null })]), perItem);
+    expect(r.unplacedItems[0]?.issues.map((i) => i.field).sort()).toEqual(["grossWeight", "netWeight", "pledgeRef", "purity"]);
+    expect(r.unplacedItems[0]?.issues.every((i) => i.kind === "error")).toBe(true);
+  });
+
+  it("a blank row directly under it is another unplaced item; so is a later row with the number", () => {
+    const r = stage(
+      table(FULL_HEADERS, [
+        ...base(),
+        chain(),
+        fullRow({ No: null, ...blankCustomer, Date: null, Amount: null, Item: "Pendant" }),
+        fullRow({ No: "A-102", Name: "Lata Kushwaha", Item: "Bangles" }),
+        chain({ Item: "Anklet" }),
+      ]),
+      perItem,
+    );
+    expect(r.unplacedItems.map((u) => [u.rowNumber, u.pledgeRef, u.data.itemType])).toEqual([
+      [5, "A-101", "Chain"],
+      [6, "A-101", "Pendant"],
+      [8, "A-101", "Anklet"],
+    ]);
+    expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2], [3], [4, 7]]);
   });
 
   it("the number belongs to one customer only: the item joins that pledge, as before", () => {
@@ -665,7 +702,8 @@ describe("proposal C: an item whose pledge number belongs to two customers is an
       perItem,
     );
     expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2, 4], [3]]);
-    expect(r.counts.errors).toBe(0);
+    expect(r.counts).toMatchObject({ errors: 0, unplacedItems: 0 });
+    expect(r.unplacedItems).toEqual([]);
   });
 
   it("directly under a pledge it still continues that pledge", () => {
@@ -678,5 +716,6 @@ describe("proposal C: an item whose pledge number belongs to two customers is an
       perItem,
     );
     expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2], [3, 4]]);
+    expect(r.counts.unplacedItems).toBe(0);
   });
 });

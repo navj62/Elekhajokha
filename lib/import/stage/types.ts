@@ -186,6 +186,23 @@ export type StagedItem = {
   issues: ImportIssue[];
 };
 
+/**
+ * An item row whose pledge number belongs to two customers while the row names
+ * none. It is in no pledge and is never registered under the number, so no
+ * later row can join it. The owner places it (or fixes or excludes the row).
+ */
+export type StagedUnplacedItem = {
+  /** "item:<sheet row>". */
+  rowRef: string;
+  rowNumber: number;
+  /** The pledge number as written in the file. */
+  pledgeRef: string;
+  /** Normalized values, shaped for PledgeItemImportSchema. */
+  data: Record<string, unknown>;
+  raw: Record<string, CellValue>;
+  issues: ImportIssue[];
+};
+
 export type StagedPledge = {
   /** "pledge:<first sheet row>". */
   rowRef: string;
@@ -203,8 +220,12 @@ export type StageCounts = {
   rows: number;
   customers: number;
   customersLinked: number;
+  /** Real pledges only: unplaced items are not pledges. */
   pledges: number;
+  /** Items inside pledges; unplaced items are counted in `unplacedItems`. */
   items: number;
+  /** Item rows whose pledge number belongs to two customers. */
+  unplacedItems: number;
   errors: number;
   /** Open file-wide steps (plain questions and review tables). */
   fileQuestions: number;
@@ -225,6 +246,8 @@ export type StageResult = {
   layout: StageLayout | "UNSURE";
   customers: StagedCustomer[];
   pledges: StagedPledge[];
+  /** Items that belong to no pledge yet: each carries "Pledge number X belongs to two customers...". */
+  unplacedItems: StagedUnplacedItem[];
   /** Custom item types the owner approved; created at commit. */
   newItemTypes: string[];
   openQuestions: FileQuestion[];

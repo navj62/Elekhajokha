@@ -10,8 +10,8 @@ import { fillDownMerges, resolveColumns, withoutEmptyColumns } from "./columns";
 import { EXISTING_OPTIONS, SAME_PERSON_OPTIONS, stageCustomers } from "./customers";
 import { type PledgeDraft, continuationRows, rowPledgeNumbers, stagePledges } from "./pledges";
 import { type Run, ask } from "./run";
-import type { Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge } from "./types";
-import { validateCustomer, validatePledge } from "./validate";
+import type { Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge, StagedUnplacedItem } from "./types";
+import { validateCustomer, validateItem, validatePledge } from "./validate";
 
 const LAYOUT_OPTIONS = [
   "One row per pledge",
@@ -138,11 +138,14 @@ export function stageImport(input: StageInput): StageResult {
     run.rows.filter((row) => !continuation.has(row.rowNumber)),
     rowPledgeNumbers(run, effective),
   );
-  const pledgeDrafts =
-    effective === "CUSTOMERS_ONLY" ? [] : stagePledges(run, effective, staged.customerByRow, continuation, staged.openLines);
+  const { pledges: pledgeDrafts, unplaced: unplacedDrafts } =
+    effective === "CUSTOMERS_ONLY"
+      ? { pledges: [], unplaced: [] }
+      : stagePledges(run, effective, staged.customerByRow, continuation, staged.openLines);
 
   for (const customer of staged.customers) validateCustomer(customer);
   for (const pledge of pledgeDrafts) validatePledge(pledge);
+  for (const { item } of unplacedDrafts) validateItem(item);
 
   addTables(run);
 
@@ -157,12 +160,21 @@ export function stageImport(input: StageInput): StageResult {
     ...(customer.notice === undefined ? {} : { notice: customer.notice }),
   }));
   const pledges = pledgeDrafts.map(toStagedPledge);
+  const unplacedItems: StagedUnplacedItem[] = unplacedDrafts.map(({ item, pledgeRef }) => ({
+    rowRef: item.rowRef,
+    rowNumber: item.rowNumber,
+    pledgeRef,
+    data: item.data,
+    raw: item.raw,
+    issues: item.issues,
+  }));
   const openQuestions = [...run.questions.values()];
   const notices = [...run.notices.values()].map((notice) => ({ ...notice, message: noticeMessage(notice) }));
 
   const issues: ImportIssue[] = [
     ...customers.flatMap((customer) => customer.issues),
     ...pledges.flatMap((pledge) => [...pledge.issues, ...pledge.items.flatMap((item) => item.issues)]),
+    ...unplacedItems.flatMap((item) => item.issues),
   ];
   const rowQuestions = issues.filter((issue) => issue.kind === "question").length;
   const decisions = openQuestions.reduce((sum, question) => sum + question.decisions, 0) + rowQuestions;
@@ -171,6 +183,7 @@ export function stageImport(input: StageInput): StageResult {
     layout,
     customers,
     pledges,
+    unplacedItems,
     newItemTypes: [...run.newItemTypes.values()],
     openQuestions,
     notices,
@@ -180,6 +193,7 @@ export function stageImport(input: StageInput): StageResult {
       customersLinked: customers.filter((customer) => customer.link !== null).length,
       pledges: pledges.length,
       items: pledges.reduce((sum, pledge) => sum + pledge.items.length, 0),
+      unplacedItems: unplacedItems.length,
       errors: issues.filter((issue) => issue.kind === "error").length,
       fileQuestions: openQuestions.length,
       itemTypeDecisions: [...run.itemSetup.values()].filter((row) => row.needsType).length,

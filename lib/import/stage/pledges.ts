@@ -27,9 +27,10 @@ export type PledgeDraft = Draft & {
   customerRef: string;
   rowNumbers: number[];
   items: ItemDraft[];
-  /** The row's pledge number belongs to two customers and the row names none: it is not placed in either pledge. */
-  unplaced?: boolean;
 };
+
+/** An item row that belongs to no pledge (see StagedUnplacedItem). */
+export type UnplacedDraft = { item: ItemDraft; pledgeRef: string };
 
 type DurationMode = "NONE" | "MONTHS" | "DAYS" | "PERIODS" | "SKIP" | "ASK";
 
@@ -351,7 +352,7 @@ export function stagePledges(
   customerByRow: ReadonlyMap<number, string>,
   continuation: ReadonlySet<number>,
   lines: OpenLines,
-): PledgeDraft[] {
+): { pledges: PledgeDraft[]; unplaced: UnplacedDraft[] } {
   const setup = pledgeSetup(run);
   type Group = {
     ref: string;
@@ -362,13 +363,26 @@ export function stagePledges(
     rows: TableRow[];
     /** The error to put on the pledge when its number is already taken. */
     duplicate: string | null;
-    unplaced: boolean;
   };
   const groups: Group[] = [];
   const groupOfRow = new Map<number, number>();
   const byKey = new Map<string, number>();
   const byFileRef = new Map<string, number[]>();
   const usedRefs = new Set<string>();
+  // Items that belong to no pledge. Never registered under a pledge number or in a group.
+  const unplaced: UnplacedDraft[] = [];
+  const unplacedRef = new Map<number, string>();
+  const leaveUnplaced = (row: TableRow, pledgeRef: string): void => {
+    const item = buildItem(run, row);
+    item.issues.push({
+      rowRef: item.rowRef,
+      field: "pledgeRef",
+      kind: "error",
+      message: `Pledge number ${pledgeRef} belongs to two customers. Choose which pledge this item belongs to.`,
+    });
+    unplaced.push({ item, pledgeRef });
+    unplacedRef.set(row.rowNumber, pledgeRef);
+  };
 
   const fileRef = (row: TableRow): string | null => {
     if (!setup.refUsable) return null;
@@ -387,7 +401,6 @@ export function stagePledges(
       customer: customerByRow.get(row.rowNumber),
       rows: [row],
       duplicate: taken ? (message ?? "This pledge number is already used by an earlier row") : null,
-      unplaced: false,
     });
     groupOfRow.set(row.rowNumber, index);
     if (key !== null) byKey.set(key, index);
@@ -431,6 +444,13 @@ export function stagePledges(
     const prev = run.rows[i - 1];
     const above = prev === undefined ? undefined : groupOfRow.get(prev.rowNumber);
 
+    // A blank row directly under an unplaced item is another item of that same unplaced pledge.
+    const aboveRef = prev === undefined ? undefined : unplacedRef.get(prev.rowNumber);
+    if (continuation.has(row.rowNumber) && aboveRef !== undefined && (ref === null || ref === aboveRef)) {
+      leaveUnplaced(row, aboveRef);
+      return;
+    }
+
     // A continuation row belongs to the pledge of the row directly above it, when the numbers agree.
     if (continuation.has(row.rowNumber) && above !== undefined && (ref === null || groups[above]?.fileRef === ref)) {
       join(above, row);
@@ -449,9 +469,7 @@ export function stagePledges(
       if (customer === undefined) {
         const owners = new Set(candidates.map((at) => groups[at]?.customer).filter((owner) => owner !== undefined));
         if (owners.size > 1 && !candidates.includes(above ?? -1)) {
-          open(row, ref, null, `Pledge number ${ref} belongs to two customers. Choose which pledge this item belongs to.`);
-          const placed = groups[groups.length - 1];
-          if (placed) placed.unplaced = true;
+          leaveUnplaced(row, ref);
           return;
         }
       }
@@ -478,10 +496,9 @@ export function stagePledges(
     else open(row, null, key);
   });
 
-  return groups.map((group) => {
+  const pledges = groups.map((group) => {
     const first = group.rows.find((row) => customerByRow.has(row.rowNumber)) ?? (group.rows[0] as TableRow);
     const pledge = buildPledge(run, setup, group.rows, group.ref, customerByRow.get(first.rowNumber) ?? "");
-    if (group.unplaced) pledge.unplaced = true;
     const check = lines.checks.find(
       (c) => c.number === group.fileRef && group.rows.some((row) => c.rows.has(row.rowNumber)),
     );
@@ -499,4 +516,5 @@ export function stagePledges(
     }
     return pledge;
   });
+  return { pledges, unplaced };
 }

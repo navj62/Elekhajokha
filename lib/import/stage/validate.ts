@@ -6,9 +6,10 @@
 // reported a second time.
 
 import type { z } from "zod";
-import { CustomerImportSchema, PledgeImportSchema } from "../targetSchema";
+import { CustomerImportSchema, PledgeImportSchema, PledgeItemImportSchema } from "../targetSchema";
 import type { ImportIssue } from "../types";
 import type { CustomerDraft } from "./customers";
+import type { ItemDraft } from "./items";
 import type { PledgeDraft } from "./pledges";
 import type { Draft } from "./run";
 
@@ -53,9 +54,18 @@ export function validateCustomer(customer: CustomerDraft): void {
   );
 }
 
+/** An unplaced item is checked like any other item: its own schema errors show beside the placement error. */
+export function validateItem(item: ItemDraft): void {
+  const result = PledgeItemImportSchema.safeParse(item.data);
+  if (result.success) return;
+  report(
+    item,
+    item.rowRef,
+    result.error.issues.map((issue) => [String(issue.path[0] ?? "itemType"), issue]),
+  );
+}
+
 export function validatePledge(pledge: PledgeDraft): void {
-  // An unplaced item has no pledge of its own yet: its one error says so, the schema has nothing to add.
-  if (pledge.unplaced) return;
   const result = PledgeImportSchema.safeParse({ ...pledge.data, items: pledge.items.map((item) => item.data) });
   if (result.success) return;
   const own: [string, Issue][] = [];
