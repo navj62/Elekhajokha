@@ -25,6 +25,7 @@ export const REGION_OPTIONS = [
 export const ADDRESS_OPTIONS = ["Use the customer's region as the address", "One address for all customers"];
 export const SAME_PERSON_OPTIONS = ["Same person", "Different people"];
 export const EXISTING_OPTIONS = ["Link to the existing customer", "Create a new customer"];
+export const LINKED_NOTICE = "Linked to an existing customer; this file's customer details are ignored.";
 export const INVALID_MOBILE_OPTIONS = ["Yes, import them without a mobile", "No, I will fix the numbers"];
 
 type CustomerRow = Draft & {
@@ -377,6 +378,9 @@ export function stageCustomers(
       const answer = run.answers.existingCustomers?.[subject];
       if (answer?.action === "LINK" && existing.some((c) => c.id === answer.customerId)) {
         customer.link = { customerId: answer.customerId };
+        // The existing record is not changed, so problems with this file's details do not block.
+        customer.issues = [];
+        customer.notice = LINKED_NOTICE;
       } else if (answer?.action !== "CREATE") {
         // Always asked, never guessed: one line of the "Possible duplicate people" table.
         run.duplicates.set(`existing:${subject}`, {

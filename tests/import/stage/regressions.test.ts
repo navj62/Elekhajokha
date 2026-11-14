@@ -138,3 +138,25 @@ describe("bug 5: on 'different people', a row with a blank differing value joins
     ]);
   });
 });
+
+describe("bug 7: a linked customer drops its row issues and carries one notice", () => {
+  it("an unusable mobile on a linked customer is not an error", () => {
+    const t = table(headers, [["Meena Bhatt", "Dewas", "Main Road", "12345"]]);
+    const context = { existingCustomers: [{ id: "c1", nameKey: "meena bhatt", region: "Dewas" }] };
+    const r = stage(
+      t,
+      customersOnly,
+      { invalidMobiles: false, existingCustomers: { "customer:2": { action: "LINK", customerId: "c1" } } },
+      context,
+    );
+    expect(r.customers[0]?.link).toEqual({ customerId: "c1" });
+    expect(r.customers[0]?.issues).toEqual([]);
+    expect(r.customers[0]?.notice).toBe("Linked to an existing customer; this file's customer details are ignored.");
+    expect(r.counts.errors).toBe(0);
+
+    // Not linked: the error stays and there is no notice.
+    const created = stage(t, customersOnly, { invalidMobiles: false, existingCustomers: { "customer:2": { action: "CREATE" } } }, context);
+    expect(created.customers[0]?.issues.map((i) => i.field)).toEqual(["mobile"]);
+    expect(created.customers[0]?.notice).toBeUndefined();
+  });
+});

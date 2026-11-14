@@ -172,6 +172,8 @@ export type StagedCustomer = {
   /** Set when the owner chose to link to an existing customer. */
   link: { customerId: string } | null;
   issues: ImportIssue[];
+  /** Linked customers only: the file's customer details are not written, so their issues are dropped. */
+  notice?: string;
 };
 
 export type StagedItem = {

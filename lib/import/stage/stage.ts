@@ -152,6 +152,7 @@ export function stageImport(input: StageInput): StageResult {
     raw: customer.raw,
     link: customer.link,
     issues: customer.issues,
+    ...(customer.notice === undefined ? {} : { notice: customer.notice }),
   }));
   const pledges = pledgeDrafts.map(toStagedPledge);
   const openQuestions = [...run.questions.values()];
