@@ -219,6 +219,42 @@ function distinct(values: readonly string[]): string[] {
   return [...new Set(values.filter((v) => v !== ""))];
 }
 
+type Dimension = (row: CustomerRow) => string;
+
+const firstRow = (rows: readonly CustomerRow[]): number => Math.min(...rows.map((row) => row.rowNumber));
+
+/**
+ * The owner said "different people": splits the rows by the values that
+ * differ. A row that is blank in a differing value says nothing about which
+ * person it is, so it never forms its own customer: it joins the earliest
+ * sub-group that agrees with it on the values it does have. Each sub-group is
+ * returned in sheet order, so its first row is its anchor.
+ */
+function splitDifferent(rows: readonly CustomerRow[], dimensions: readonly Dimension[]): CustomerRow[][] {
+  type Sub = { values: string[]; rows: CustomerRow[] };
+  const subs: Sub[] = [];
+  const valuesOf = (row: CustomerRow) => dimensions.map((dimension) => dimension(row));
+  const complete = rows.filter((row) => valuesOf(row).every((value) => value !== ""));
+  const partial = rows.filter((row) => valuesOf(row).some((value) => value === ""));
+
+  for (const row of complete) {
+    const values = valuesOf(row);
+    const sub = subs.find((s) => s.values.every((value, i) => value === values[i]));
+    if (sub) sub.rows.push(row);
+    else subs.push({ values, rows: [row] });
+  }
+  for (const row of partial) {
+    const values = valuesOf(row);
+    const fits = (s: Sub) => values.every((value, i) => value === "" || s.values[i] === "" || s.values[i] === value);
+    const earliest = subs.filter(fits).sort((x, y) => firstRow(x.rows) - firstRow(y.rows))[0];
+    if (earliest) earliest.rows.push(row);
+    else subs.push({ values, rows: [row] });
+  }
+  return subs
+    .map((sub) => [...sub.rows].sort((x, y) => x.rowNumber - y.rowNumber))
+    .sort((x, y) => firstRow(x) - firstRow(y));
+}
+
 /** One staged customer from the rows that are the same person: per field, the first row that says anything. */
 function merge(rows: readonly CustomerRow[], customerRef: string): CustomerDraft {
   const first = rows[0];
@@ -270,9 +306,11 @@ function splitName(run: Run, rows: CustomerRow[]): CustomerRow[][] {
       return [...byRegion.values()];
     }
   }
+  // Different people (or one region): a row with no region joins the earliest region.
+  const regionGroups = byRegion.size > 1 ? splitDifferent(rows, [(row) => row.regionKey]) : [...byRegion.values()];
 
   const out: CustomerRow[][] = [];
-  for (const group of byRegion.values()) {
+  for (const group of regionGroups) {
     const addresses = distinct(group.map((row) => row.addressKey));
     const mobiles = distinct(group.map((row) => row.mobile ?? ""));
     if (addresses.length <= 1 && mobiles.length <= 1) {
@@ -282,7 +320,10 @@ function splitName(run: Run, rows: CustomerRow[]): CustomerRow[][] {
     const subject = samePersonAddressSubject(group[0]?.rowNumber ?? 0);
     const answer = run.answers.samePerson?.[subject];
     if (answer === false) {
-      out.push(...groupBy(group, (row) => `${row.addressKey}|${row.mobile ?? ""}`).values());
+      const dimensions: Dimension[] = [];
+      if (addresses.length > 1) dimensions.push((row) => row.addressKey);
+      if (mobiles.length > 1) dimensions.push((row) => row.mobile ?? "");
+      out.push(...splitDifferent(group, dimensions));
       continue;
     }
     if (answer === undefined) {

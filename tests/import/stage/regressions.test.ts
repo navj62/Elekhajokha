@@ -85,3 +85,56 @@ describe("bug 4: same-person answers do not depend on the region answer", () => 
     }
   }
 });
+
+describe("bug 5: on 'different people', a row with a blank differing value joins the earliest sub-group", () => {
+  it("a blank mobile does not make its own customer", () => {
+    const t = table(headers, [
+      ["Anil Joshi", "Dewas", "Main Road", "9876543210"],
+      ["Anil Joshi", "Dewas", "Main Road", null],
+      ["Anil Joshi", "Dewas", "Main Road", "9876543211"],
+    ]);
+    const r = stage(t, customersOnly, { samePerson: { [samePersonAddressSubject(2)]: false } });
+    expect(r.customers.map((c) => [c.rowNumbers, c.data.mobile])).toEqual([
+      [[2, 3], "9876543210"],
+      [[4], "9876543211"],
+    ]);
+    expect(r.counts).toMatchObject({ customers: 2, steps: 0 });
+  });
+
+  it("a blank row before the first value joins the earliest sub-group", () => {
+    const t = table(headers, [
+      ["Anil Joshi", "Dewas", "Main Road", null],
+      ["Anil Joshi", "Dewas", "Main Road", "9876543210"],
+      ["Anil Joshi", "Dewas", "Main Road", "9876543211"],
+    ]);
+    const r = stage(t, customersOnly, { samePerson: { [samePersonAddressSubject(2)]: false } });
+    expect(r.customers.map((c) => c.rowNumbers)).toEqual([[2, 3], [4]]);
+  });
+
+  it("address and mobile both differ: a row blank in one joins the earliest sub-group that agrees on the other", () => {
+    const t = table(headers, [
+      ["Anil Joshi", "Dewas", "Main Road", "9876543210"],
+      ["Anil Joshi", "Dewas", "Main Road", null],
+      ["Anil Joshi", "Dewas", "Station Road", "9876543211"],
+      ["Anil Joshi", "Dewas", null, "9876543211"],
+    ]);
+    const r = stage(t, customersOnly, { samePerson: { [samePersonAddressSubject(2)]: false } });
+    expect(r.customers.map((c) => c.rowNumbers)).toEqual([
+      [2, 3],
+      [4, 5],
+    ]);
+  });
+
+  it("a blank region does not make its own customer", () => {
+    const t = table(headers, [
+      ["Meena Bhatt", "Dewas", "Main Road", null],
+      ["Meena Bhatt", null, "Main Road", null],
+      ["Meena Bhatt", "Indore", "MG Road", null],
+    ]);
+    const r = stage(t, customersOnly, { samePerson: { [samePersonRegionSubject(2)]: false } });
+    expect(r.customers.map((c) => [c.rowNumbers, c.data.region])).toEqual([
+      [[2, 3], "Dewas"],
+      [[4], "Indore"],
+    ]);
+  });
+});
