@@ -35,6 +35,8 @@ type CustomerRow = Draft & {
   regionKey: string;
   addressKey: string;
   mobile: string | null;
+  /** The mobile cell is unusable and the owner has not answered the file-wide question yet. */
+  badMobile: boolean;
 };
 
 export type CustomerDraft = StagedCustomer & { pending: Set<string> };
@@ -101,6 +103,7 @@ function readRow(run: Run, row: TableRow): CustomerRow {
   // Name, and a mobile written next to it when the file has no mobile column.
   let name = take(draft, "name", normalizeText(cell(run, row, "customer.name"), ctx("name")));
   let mobile: string | null = null;
+  let badMobile = false;
   if (name !== null && !has(run, "customer.mobile")) {
     const split = splitNameAndMobile(name, ctx("mobile"));
     if (isIssue(split)) {
@@ -118,6 +121,9 @@ function readRow(run: Run, row: TableRow): CustomerRow {
       // Mobile is optional: numbers that cannot be used are one question for the whole file.
       const answer = run.answers.invalidMobiles;
       if (answer === undefined) {
+        badMobile = true;
+        // Asked here to keep the question's place in the list; its row count is
+        // corrected once links are known (customers linked to an existing one do not count).
         ask(run, {
           id: "INVALID_MOBILES",
           kind: "INVALID_MOBILES",
@@ -202,6 +208,7 @@ function readRow(run: Run, row: TableRow): CustomerRow {
     regionKey: hasRegion ? looseKey(region) : "",
     addressKey: looseKey(address),
     mobile,
+    badMobile,
   };
 }
 
@@ -401,6 +408,18 @@ export function stageCustomers(
   }
   for (const row of read) {
     if (row.nameKey === null) add([row], `row-${row.rowNumber}`);
+  }
+
+  // Unusable mobiles of customers linked to an existing one are never written, so they are not asked about.
+  const mobiles = run.questions.get("INVALID_MOBILES");
+  if (mobiles) {
+    const bad = new Set(read.filter((row) => row.badMobile).map((row) => row.rowNumber));
+    const counted = customers.reduce(
+      (sum, customer) => (customer.link === null ? sum + customer.rowNumbers.filter((n) => bad.has(n)).length : sum),
+      0,
+    );
+    if (counted === 0) run.questions.delete("INVALID_MOBILES");
+    else mobiles.rowCount = counted;
   }
 
   customers.sort((a, b) => (a.rowNumbers[0] ?? 0) - (b.rowNumbers[0] ?? 0));

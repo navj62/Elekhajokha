@@ -472,3 +472,50 @@ describe("bug B: on 'different people', a sub-group fills in its values and neve
     ]);
   });
 });
+
+describe("mobile question: invalid mobiles of linked customers are not counted", () => {
+  const context = { existingCustomers: [{ id: "c1", nameKey: "meena bhatt", region: "Dewas" }] };
+  const link = { existingCustomers: { "customer:2": { action: "LINK" as const, customerId: "c1" } } };
+  const ids = (r: ReturnType<typeof stage>) => r.openQuestions.map((q) => q.id);
+
+  it("no other invalid mobile: the question is not asked", () => {
+    const t = table(headers, [
+      ["Meena Bhatt", "Dewas", "Main Road", "12345"],
+      ["Usha Gupta", "Dewas", "Main Road", "9876543210"],
+    ]);
+    const r = stage(t, customersOnly, link, context);
+    expect(ids(r)).toEqual([]);
+    expect(r.counts).toMatchObject({ steps: 0, decisions: 0, errors: 0 });
+  });
+
+  it("another customer has an invalid mobile: only that one is counted", () => {
+    const t = table(headers, [
+      ["Meena Bhatt", "Dewas", "Main Road", "12345"],
+      ["Usha Gupta", "Dewas", "Main Road", "63XXX XX66"],
+    ]);
+    const r = stage(t, customersOnly, link, context);
+    expect(r.openQuestions.map((q) => [q.id, q.rowCount, q.message])).toEqual([
+      ["INVALID_MOBILES", 1, "1 mobile number isn't valid. Import that customer without a mobile?"],
+    ]);
+    // Answered No: the linked customer carries no error, the other keeps its row error.
+    const no = stage(t, customersOnly, { ...link, invalidMobiles: false }, context);
+    expect(no.customers.map((c) => c.issues.map((i) => i.field))).toEqual([[], ["mobile"]]);
+  });
+
+  it("not linked yet (or created new): still counted", () => {
+    const t = table(headers, [["Meena Bhatt", "Dewas", "Main Road", "12345"]]);
+    const unanswered = stage(t, customersOnly, {}, context);
+    expect(unanswered.openQuestions.map((q) => [q.id, q.rowCount])).toEqual([
+      ["INVALID_MOBILES", 1],
+      ["DUPLICATE_PEOPLE", 1],
+    ]);
+    const created = stage(t, customersOnly, { existingCustomers: { "customer:2": { action: "CREATE" } } }, context);
+    expect(ids(created)).toEqual(["INVALID_MOBILES"]);
+  });
+
+  it("keeps its place in the list of questions", () => {
+    const noAddress = mapping("CUSTOMERS_ONLY", { "customer.name": "Name", "customer.region": "Town", "customer.mobile": "Mobile" });
+    const r = stage(table(headers, [["Usha Gupta", "Dewas", null, "63XXX XX66"]]), noAddress);
+    expect(ids(r)).toEqual(["INVALID_MOBILES", "ADDRESS"]);
+  });
+});
