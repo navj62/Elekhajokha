@@ -1,6 +1,6 @@
 export * from "./types";
 export { stageImport } from "./stage";
-export { fillDownMerges, isPlainCounter, resolveColumns } from "./columns";
+export { FIELDS_WITH_FALLBACK, fillDownMerges, isPlainCounter, resolveColumns, withoutEmptyColumns } from "./columns";
 export { cleanItemText, findLabel, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey } from "./itemType";
 export { detectMetal } from "./metal";
 export { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./duration";

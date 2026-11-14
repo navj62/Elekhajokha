@@ -6,7 +6,7 @@
 // Run it again with more answers and the open questions shrink.
 
 import type { ImportIssue } from "../types";
-import { fillDownMerges, resolveColumns } from "./columns";
+import { fillDownMerges, resolveColumns, withoutEmptyColumns } from "./columns";
 import { EXISTING_OPTIONS, SAME_PERSON_OPTIONS, stageCustomers } from "./customers";
 import { type PledgeDraft, continuationRows, stagePledges } from "./pledges";
 import { type Run, ask } from "./run";
@@ -99,10 +99,11 @@ function toStagedPledge(pledge: PledgeDraft): StagedPledge {
 
 export function stageImport(input: StageInput): StageResult {
   const { table, mapping, answers, context } = input;
+  const rows = fillDownMerges(table.rows, input.merges);
   const run: Run = {
     headers: table.headers,
-    rows: fillDownMerges(table.rows, input.merges),
-    cols: resolveColumns(table.headers, mapping),
+    rows,
+    cols: withoutEmptyColumns(resolveColumns(table.headers, mapping), rows),
     answers,
     context,
     now: input.now ?? new Date(),

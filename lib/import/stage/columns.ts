@@ -5,7 +5,7 @@
 
 import { FIELD_KEYS, type FieldKey } from "../ai/fields";
 import type { ColumnMapping } from "../ai/mappingSchema";
-import { toAsciiDigits } from "../normalize/result";
+import { isEmptyCell, toAsciiDigits } from "../normalize/result";
 import { type CellValue, type MergedRange, type TableRow, cellText } from "../parse";
 
 export type ColumnIndex = Partial<Record<FieldKey, number>>;
@@ -20,6 +20,40 @@ export function resolveColumns(headers: readonly string[], mapping: ColumnMappin
     if (at >= 0) index[key] = at;
   }
   return index;
+}
+
+/**
+ * Fields whose absence has a file-wide fallback: a question for the whole
+ * file, or a rule that fills the field from another column.
+ */
+export const FIELDS_WITH_FALLBACK = [
+  "customer.region", // REGION question
+  "customer.address", // ADDRESS question
+  "pledge.pledgeRef", // ROW_PER_ITEM: GROUP_ITEMS question
+  "pledge.interestRate", // MISSING_RATE question
+  "pledge.compoundingDuration", // COMPOUNDING question
+  "pledge.allowCompounding", // taken from the COMPOUNDING answer
+  "pledge.durationMonths", // not recorded
+  "item.itemType", // fed from the item name column, then the Item setup table
+  "item.itemName", // fed from the item type column
+  "item.metalType", // from the item words, then the Item setup table
+  "item.grossWeight", // SINGLE_WEIGHT question when the other weight column has values
+  "item.netWeight", // SINGLE_WEIGHT question when the other weight column has values
+  "item.purity", // PURITY question
+] as const satisfies readonly FieldKey[];
+
+/**
+ * A mapped column with no value in any data row says nothing, so for a field
+ * with a file-wide fallback it counts as not mapped: the fallback question is
+ * asked instead of every row failing on a blank. Returns a new index.
+ */
+export function withoutEmptyColumns(index: ColumnIndex, rows: readonly TableRow[]): ColumnIndex {
+  const out: ColumnIndex = { ...index };
+  for (const key of FIELDS_WITH_FALLBACK) {
+    const at = out[key];
+    if (at !== undefined && rows.every((row) => isEmptyCell(row.cells[at] ?? null))) delete out[key];
+  }
+  return out;
 }
 
 /**

@@ -94,10 +94,9 @@ export function pledgeSetup(run: Run): PledgeSetup {
   const detected = has(run, "pledge.interestRate")
     ? detectRateUnit(column(run, "pledge.interestRate"))
     : { status: "NONE" as const };
-  // A rate column counts as present when any cell has something in it, even if
-  // no cell is a usable rate: those cells are errors, not a missing column.
-  const hasRateColumn =
-    has(run, "pledge.interestRate") && column(run, "pledge.interestRate").some((value) => !isEmptyCell(value));
+  // An entirely empty column was already dropped (withoutEmptyColumns). A column with
+  // something in it counts as present even if no cell is a usable rate: those are row errors.
+  const hasRateColumn = has(run, "pledge.interestRate");
   const rateUnit = detected.status === "ASK" ? (run.answers.rateUnit ?? null) : "YEARLY";
 
   const duration: PledgeSetup["duration"] = { mode: "NONE", periodDays: null };

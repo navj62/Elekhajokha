@@ -339,3 +339,92 @@ describe("bug 9: new item type names are de-duplicated case-insensitively", () =
     expect(r.pledges.map((p) => p.items[0]?.data.itemType)).toEqual(["कड़ा Set", "कड़ा Set", "Mangalsutra"]);
   });
 });
+
+describe("bug 10: a mapped column that is entirely empty counts as not mapped", () => {
+  const perPledge = mapping("ROW_PER_PLEDGE", FULL_MAPPING);
+  const emptyColumn = (header: string, rows = 2) =>
+    table(FULL_HEADERS, Array.from({ length: rows }, (_, i) => fullRow({ No: `A-${i}`, [header]: null })));
+  const ids = (r: ReturnType<typeof stage>) => r.openQuestions.map((q) => q.id);
+
+  it("compounding: asked once, then the answer fills every pledge (the reviewer's example)", () => {
+    const t = emptyColumn("Compounding");
+    expect(ids(stage(t, perPledge))).toEqual(["COMPOUNDING"]);
+    const r = stage(t, perPledge, { compounding: { allowCompounding: true, compoundingDuration: "YEARLY" } });
+    expect(r.openQuestions).toEqual([]);
+    expect(r.counts.errors).toBe(0);
+    expect(r.pledges.map((p) => [p.data.compoundingDuration, p.data.allowCompounding])).toEqual([
+      ["YEARLY", true],
+      ["YEARLY", true],
+    ]);
+  });
+
+  it("allow-compounding: an empty column takes the compounding answer", () => {
+    const headers = [...FULL_HEADERS, "Compound?"];
+    const m = mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "pledge.compoundingDuration": null, "pledge.allowCompounding": "Compound?" });
+    const t = table(headers, [[...fullRow(), null]]);
+    const r = stage(t, m, { compounding: { allowCompounding: false, compoundingDuration: "MONTHLY" } });
+    expect(r.pledges[0]?.data).toMatchObject({ allowCompounding: false, compoundingDuration: "MONTHLY" });
+  });
+
+  it("rate: asked once", () => {
+    expect(ids(stage(emptyColumn("Rate"), perPledge))).toEqual(["MISSING_RATE"]);
+  });
+
+  it("region and address: asked once each, no row errors", () => {
+    const region = stage(emptyColumn("Town"), perPledge);
+    expect(ids(region)).toEqual(["REGION"]);
+    expect(region.counts.errors).toBe(0);
+    const address = stage(emptyColumn("Address"), perPledge);
+    expect(ids(address)).toEqual(["ADDRESS"]);
+    expect(address.counts.errors).toBe(0);
+  });
+
+  it("purity: asked once, no row errors", () => {
+    const r = stage(emptyColumn("Purity"), perPledge);
+    expect(ids(r)).toEqual(["PURITY"]);
+    expect(r.counts.errors).toBe(0);
+  });
+
+  it("gross weight: the net weight column is the one weight column", () => {
+    const t = emptyColumn("Gross");
+    expect(ids(stage(t, perPledge))).toEqual(["SINGLE_WEIGHT"]);
+    const r = stage(t, perPledge, { singleWeight: true });
+    expect(r.pledges.map((p) => [p.items[0]?.data.grossWeight, p.items[0]?.data.netWeight])).toEqual([
+      ["3.5", "3.5"],
+      ["3.5", "3.5"],
+    ]);
+    expect(r.counts.errors).toBe(0);
+  });
+
+  it("pledge number in one-row-per-item: the grouping question is asked", () => {
+    const t = emptyColumn("No");
+    expect(ids(stage(t, mapping("ROW_PER_ITEM", FULL_MAPPING)))).toEqual(["GROUP_ITEMS"]);
+  });
+
+  it("item type: an empty type column lets the item name column feed both", () => {
+    const headers = [...FULL_HEADERS, "Description"];
+    const m = mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "item.itemName": "Description" });
+    const t = table(headers, [[...fullRow({ Item: null }), "Ring"]]);
+    const r = stage(t, m);
+    expect(r.pledges[0]?.items[0]?.data).toMatchObject({ itemType: "Ring", itemName: "Ring" });
+    expect(r.counts.errors).toBe(0);
+  });
+
+  it("metal and duration: no change (an empty cell already falls back per row)", () => {
+    const metal = stage(table(FULL_HEADERS, [fullRow({ Metal: null, Item: "Gold Ring" })]), perPledge);
+    expect(metal.pledges[0]?.items[0]?.data.metalType).toBe("GOLD");
+    expect(metal.openQuestions).toEqual([]);
+    const headers = [...FULL_HEADERS, "Days"];
+    const m = mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "pledge.durationMonths": "Days" });
+    const duration = stage(table(headers, [[...fullRow(), null]]), m);
+    expect(duration.openQuestions).toEqual([]);
+    expect(duration.pledges[0]?.data.durationMonths).toBeUndefined();
+  });
+
+  it("a column with at least one value is still mapped", () => {
+    const t = table(FULL_HEADERS, [fullRow({ No: "A-1", Compounding: null }), fullRow({ No: "A-2" })]);
+    const r = stage(t, perPledge);
+    expect(ids(r)).toEqual([]);
+    expect(r.pledges[1]?.data.compoundingDuration).toBe("YEARLY");
+  });
+});

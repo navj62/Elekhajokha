@@ -179,7 +179,11 @@ describe("a complete file", () => {
   });
 
   it("reports what the schema rejects once, with a plain message", () => {
-    const r = stage(table(FULL_HEADERS, [fullRow({ Amount: null, Rate: "0", Net: "9", Address: null })]), m);
+    // A second row keeps the Address column non-empty: an entirely empty column is a file-wide question instead.
+    const r = stage(
+      table(FULL_HEADERS, [fullRow({ Amount: null, Rate: "0", Net: "9", Address: null }), fullRow({ No: "A-102", Name: "Lata Kushwaha" })]),
+      m,
+    );
     const pledge = r.pledges[0];
     expect(pledge?.issues).toEqual([
       { rowRef: "pledge:2", field: "interestRate", kind: "error", message: "Interest rate must be greater than 0" },
@@ -540,7 +544,8 @@ describe("customers", () => {
     });
 
     it("a linked customer is not validated: the existing record is not changed", () => {
-      const sparse = table(headers, [["Meena Bhatt", null, null, null]]);
+      // The second row keeps the Town and Address columns non-empty (an empty column is a file-wide question).
+      const sparse = table(headers, [["Meena Bhatt", null, null, null], ["Usha Gupta", "Dewas", "Main Road", null]]);
       const open = stage(sparse, m, { existingCustomers: { "customer:2": { action: "CREATE" } } }, existing);
       expect(open.customers[0]?.issues.map((i) => i.field)).toEqual(["region", "address"]);
       const linked = stage(sparse, m, { existingCustomers: { "customer:2": { action: "LINK", customerId: "cust-1" } } }, existing);
