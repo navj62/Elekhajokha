@@ -44,3 +44,26 @@ Row numbers are the sheet's own (row 1 = first line of the file).
 | `2_jeweller_contacts_masked.xlsx` | 1 | 55 |
 | `3_jeweller_contacts_dirty.csv` | 1 | 60 |
 | `4_messy_ledger_hindi.xlsx` | 5 | 58 (skipped: 1 blank, 1 total, 1 note) |
+
+## Staging results (Phase 3, confirmed by the owner 2026-11-14)
+
+Mapping = the answer keys in `samples/expected`; catalogue = the 10 default item types; no existing customers. Asserted in `tests/import/stage/samples.stage.test.ts`. *Steps* are what the owner clicks through (a review table is one step); *decisions* are the individual choices inside them.
+
+| | Customers | Pledges | Items | Steps | Decisions | Row errors |
+|---|---|---|---|---|---|---|
+| `1_php_ledger_export.csv` | 41 | 60 | 60 | 7 | 31 | 18 |
+| `2_jeweller_contacts_masked.xlsx` | 55 | 0 | 0 | 3 | 8 | 0 |
+| `3_jeweller_contacts_dirty.csv` | 54 | 0 | 0 | 3 | 15 | 0 |
+| `4_messy_ledger_hindi.xlsx` | 36 | 58 | 58 | 8 | 37 | 6 |
+
+Steps, before any answer:
+- **1:** region, single weight column, purity, rate unit, compounding; Item setup table (10 lines, 14 decisions: 8 types, 6 metals); Possible duplicate people table (12 names, same name with different addresses).
+- **2:** invalid mobiles (55); address; duplicate people table (6 names, different cities).
+- **3:** invalid mobiles (60); address; duplicate people table (13 names, different towns).
+- **4:** region, single weight column, purity, rate unit, compounding, duration (all values 1-10, so days / months / periods of 15 days / skip); Item setup table (11 lines, 16 decisions: 9 types, 7 metals); duplicate people table (15 names).
+
+Before the grouping into tables and the synonym list, the same files needed 37, 7, 14 and 43 separate questions.
+
+With the fixture answers (one region, region as address, rates per month, no compounding, one weight = gross and net, purity 91.6 / 80, 15-day periods, invalid mobiles dropped, every pair "same person") nothing is left to ask, and the row errors are unchanged: customers 41 / 49 / 38 / 36 (files 2 and 3 merge the same-name people). Sample 1 with 5 existing customers whose names match: still 7 steps, 36 decisions (5 added "link or new" lines).
+
+Row errors that remain are the file's own: sample 1 has 9 weights missing or `00`, 4 rates of 0, 3 lost names, 2 lost addresses; sample 4 has 4 blank names and 2 rates of 0. 37 photo file names in sample 1 are dropped with one notice.

@@ -24,6 +24,18 @@ Source: `app/api/customers/[customerId]/pledges/route.ts` (read, not changed).
 - **Lost-in-export text:** `normalizeText` turns a value made only of `?` / U+FFFD into an error issue. Partial damage (`Ram??`) is not detected.
 - **Two-digit years** pivot on the current UTC year: yy <= current yy is 20yy, otherwise 19yy (in 2026, 26 -> 2026, 27 -> 1927). `normalizeDate` takes an optional `now` so tests are fixed. `targetSchema` rejects dates before 1990, so a 19yy guess below 1990 becomes a visible error, not a silent import.
 
+## Phase 3 decisions and findings (staging, `lib/import/stage/`)
+
+Owner-confirmed rules are in `docs/import-feature.md` §3, §7, §8. Decisions made while building, not covered there:
+
+- **Steps vs decisions.** `counts.steps` = open file-wide steps + row-level questions; `counts.decisions` = every line of every table + every plain question + every row question (`totalQuestions` is the same number). The two review tables count as one step each.
+- **Same-person keys do not depend on the region answer.** When the region is pending or is one value for all rows it is left out of the key, so an answer given before the region answer still applies after it. Tested.
+- **Rate column present** when any cell has something in it, even if every cell is invalid (those are row errors, not a "no rate" question). Blank or 0 duration = not recorded. A duplicate pledge number in a one-row-per-pledge file is an error on the later row.
+- **Unknown weight-unit word** is asked once per word. Tola is one question per file (`answers.tola`).
+- **Still row-level, no answer path yet (Phase 4):** heavy gold item, ambiguous purity cell, two different mobiles in one cell.
+- **Synonym list** lives in `lib/import/stage/itemType.ts`; hasli, kada, tops and mangalsutra are merged across scripts but not mapped to a default catalogue type (they are asked, once, in the Item setup table).
+- `StageResult` is client-safe; Phase 4 loads `itemTypes` (defaults + the shop's own) and `existingCustomers` (not deleted) and persists the output as `ImportRow`s.
+
 ## Found, not fixed
 
 - `app/api/customers/[customerId]/pledges/route.ts` accepts any `pledgeDate` string (already listed in CLAUDE.md "Known gaps"). The import validates dates itself (`targetSchema.ts`: real calendar date, 1990-01-01 to tomorrow).
