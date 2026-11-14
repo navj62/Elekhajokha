@@ -1,0 +1,344 @@
+// lib/import/stage/customers.ts
+//
+// Customers from the rows (docs/import-feature.md §3 "Customer matching").
+// Same name + same region = one customer. Same name with different regions,
+// or with different addresses or mobiles, is one line of the "Possible
+// duplicate people" table. A name
+// that matches an existing customer is always asked (link or create), as a
+// line of the same table.
+// A row with no usable name gets its own customer carrying an error.
+
+import { normalizeMobile, splitNameAndMobile } from "../normalize/mobile";
+import { cleanText, isEmptyCell, isIssue, toAsciiDigits } from "../normalize/result";
+import { normalizeText } from "../normalize/text";
+import type { TableRow } from "../parse";
+import { normalizeNameKey } from "../targetSchema";
+import type { ImportIssue } from "../types";
+import { type Draft, type Run, ask, cell, has, httpsOrDrop, newDraft, take } from "./run";
+import type { StagedCustomer } from "./types";
+
+export const REGION_OPTIONS = [
+  "One region for all customers",
+  "Take it from each address",
+  "Use the full address as the region",
+];
+export const ADDRESS_OPTIONS = ["Use the customer's region as the address", "One address for all customers"];
+export const SAME_PERSON_OPTIONS = ["Same person", "Different people"];
+export const EXISTING_OPTIONS = ["Link to the existing customer", "Create a new customer"];
+export const INVALID_MOBILE_OPTIONS = ["Yes, import them without a mobile", "No, I will fix the numbers"];
+
+type CustomerRow = Draft & {
+  rowNumber: number;
+  name: string | null;
+  nameKey: string | null;
+  regionKey: string;
+  addressKey: string;
+  mobile: string | null;
+};
+
+export type CustomerDraft = StagedCustomer & { pending: Set<string> };
+
+const CUSTOMER_FIELDS = [
+  "name",
+  "region",
+  "address",
+  "mobile",
+  "gender",
+  "aadharNo",
+  "remark",
+  "idProofImg",
+  "customerImg",
+] as const;
+
+/** Compares regions and addresses: case and spacing do not matter. */
+function looseKey(text: string | null): string {
+  return (text ?? "").normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** The last part of an address: "12 Main Road, Khargone" -> "Khargone". */
+export function lastAddressPart(address: string): string {
+  const parts = address
+    .split(/[,،]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts[parts.length - 1] ?? address.trim();
+}
+
+export function samePersonRegionSubject(nameKey: string): string {
+  return `region:${nameKey}`;
+}
+
+export function samePersonAddressSubject(nameKey: string, regionKey: string): string {
+  return `address:${nameKey}|${regionKey}`;
+}
+
+function readRow(run: Run, row: TableRow): CustomerRow {
+  const draft = newDraft();
+  const rowRef = `customer:${row.rowNumber}`;
+  const ctx = (field: string) => ({ rowRef, field });
+
+  for (const field of CUSTOMER_FIELDS) {
+    if (has(run, `customer.${field}`)) draft.raw[field] = cell(run, row, `customer.${field}`);
+  }
+
+  // Name, and a mobile written next to it when the file has no mobile column.
+  let name = take(draft, "name", normalizeText(cell(run, row, "customer.name"), ctx("name")));
+  let mobile: string | null = null;
+  if (name !== null && !has(run, "customer.mobile")) {
+    const split = splitNameAndMobile(name, ctx("mobile"));
+    if (isIssue(split)) {
+      draft.issues.push(split.kind === "error" ? { ...split, field: "name" } : split);
+    } else if (split.value.mobile !== null) {
+      name = split.value.name;
+      mobile = split.value.mobile;
+      draft.data.name = name;
+      draft.data.mobile = mobile;
+    }
+  }
+  if (has(run, "customer.mobile")) {
+    const result = normalizeMobile(cell(run, row, "customer.mobile"), ctx("mobile"));
+    if (isIssue(result) && result.kind === "error") {
+      // Mobile is optional: numbers that cannot be used are one question for the whole file.
+      const answer = run.answers.invalidMobiles;
+      if (answer === undefined) {
+        ask(run, {
+          id: "INVALID_MOBILES",
+          kind: "INVALID_MOBILES",
+          field: "customer.mobile",
+          message: "",
+          options: INVALID_MOBILE_OPTIONS,
+        });
+      } else if (!answer) draft.issues.push(result);
+      // Answered yes: the customer is staged without a mobile; `raw` keeps what the file said.
+    } else {
+      mobile = take(draft, "mobile", result);
+    }
+  }
+
+  const hasAddress = has(run, "customer.address");
+  const hasRegion = has(run, "customer.region");
+  let address = hasAddress
+    ? take(draft, "address", normalizeText(cell(run, row, "customer.address"), ctx("address")))
+    : null;
+  let region = hasRegion
+    ? take(draft, "region", normalizeText(cell(run, row, "customer.region"), ctx("region")))
+    : null;
+
+  if (!hasRegion) {
+    const answer = run.answers.region;
+    if (answer?.mode === "ONE") region = cleanText(answer.value) || null;
+    else if (answer && hasAddress) {
+      region = address === null ? null : answer.mode === "FROM_ADDRESS" ? lastAddressPart(address) : address;
+      // No address to take it from: the address problem is reported, not a second one for region.
+      if (address === null) draft.pending.add("region");
+    } else {
+      draft.pending.add("region");
+      ask(run, {
+        id: "REGION",
+        kind: "REGION",
+        field: "customer.region",
+        message: "The file has no region (village or town) column. Where should each customer's region come from?",
+        options: hasAddress ? REGION_OPTIONS : REGION_OPTIONS.slice(0, 1),
+      });
+    }
+    if (region !== null) draft.data.region = region;
+  }
+
+  if (!hasAddress) {
+    const answer = run.answers.address;
+    if (answer?.mode === "ONE") address = cleanText(answer.value) || null;
+    else if (answer?.mode === "USE_REGION") {
+      address = region;
+      if (draft.pending.has("region")) draft.pending.add("address");
+    } else {
+      draft.pending.add("address");
+      ask(run, {
+        id: "ADDRESS",
+        kind: "ADDRESS",
+        field: "customer.address",
+        message: "The file has no address column. What should be used as each customer's address?",
+        options: ADDRESS_OPTIONS,
+      });
+    }
+    if (address !== null) draft.data.address = address;
+  }
+
+  const gender = cell(run, row, "customer.gender");
+  if (!isEmptyCell(gender)) draft.data.gender = cleanText(String(gender));
+  const aadhaar = cell(run, row, "customer.aadharNo");
+  if (!isEmptyCell(aadhaar)) draft.data.aadharNo = toAsciiDigits(String(aadhaar)).replace(/[\s-]/g, "");
+  take(draft, "remark", normalizeText(cell(run, row, "customer.remark"), ctx("remark")));
+  for (const field of ["idProofImg", "customerImg"] as const) {
+    const link = httpsOrDrop(run, cell(run, row, `customer.${field}`), row.rowNumber);
+    if (link !== undefined) draft.data[field] = link;
+  }
+
+  return {
+    ...draft,
+    rowNumber: row.rowNumber,
+    name,
+    nameKey: name === null ? null : normalizeNameKey(name),
+    // A region that is pending, or is one value for every row, tells rows apart
+    // by nothing. Leaving it out keeps the "same person?" keys the same before
+    // and after the owner answers the region step.
+    regionKey: !hasRegion && (draft.pending.has("region") || run.answers.region?.mode === "ONE") ? "" : looseKey(region),
+    addressKey: looseKey(address),
+    mobile,
+  };
+}
+
+function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const list = groups.get(k);
+    if (list) list.push(item);
+    else groups.set(k, [item]);
+  }
+  return groups;
+}
+
+function distinct(values: readonly string[]): string[] {
+  return [...new Set(values.filter((v) => v !== ""))];
+}
+
+/** One staged customer from the rows that are the same person: per field, the first row that says anything. */
+function merge(rows: readonly CustomerRow[], customerRef: string): CustomerDraft {
+  const first = rows[0];
+  const rowRef = `customer:${first?.rowNumber ?? 0}`;
+  const data: Record<string, unknown> = { customerRef };
+  const issues: ImportIssue[] = [];
+  const pending = new Set<string>();
+  for (const field of CUSTOMER_FIELDS) {
+    const source = rows.find((row) => row.data[field] !== undefined || row.issues.some((i) => i.field === field));
+    if (source) {
+      if (source.data[field] !== undefined) data[field] = source.data[field];
+      for (const issue of source.issues) if (issue.field === field) issues.push({ ...issue, rowRef });
+    }
+    if (rows.every((row) => row.pending.has(field))) pending.add(field);
+  }
+  return {
+    rowRef,
+    customerRef,
+    rowNumbers: rows.map((row) => row.rowNumber),
+    data,
+    raw: first?.raw ?? {},
+    link: null,
+    issues,
+    pending,
+  };
+}
+
+/**
+ * Splits the rows of one name into the people they are. A name still to be
+ * decided becomes one line of the "Possible duplicate people" table.
+ */
+function splitName(run: Run, nameKey: string, rows: CustomerRow[]): CustomerRow[][] {
+  const name = rows[0]?.name ?? "";
+  const byRegion = groupBy(rows, (row) => row.regionKey);
+
+  if (byRegion.size > 1) {
+    const subject = samePersonRegionSubject(nameKey);
+    const answer = run.answers.samePerson?.[subject];
+    if (answer === true) return [rows];
+    if (answer === undefined) {
+      // Kept apart until the owner decides.
+      run.duplicates.set(subject, {
+        subject,
+        name,
+        differs: "region",
+        values: [...byRegion.values()].map((group) => String(group[0]?.data.region ?? "")),
+        rowCount: rows.length,
+      });
+      return [...byRegion.values()];
+    }
+  }
+
+  const out: CustomerRow[][] = [];
+  for (const [regionKey, group] of byRegion) {
+    const addresses = distinct(group.map((row) => row.addressKey));
+    const mobiles = distinct(group.map((row) => row.mobile ?? ""));
+    if (addresses.length <= 1 && mobiles.length <= 1) {
+      out.push(group);
+      continue;
+    }
+    const subject = samePersonAddressSubject(nameKey, regionKey);
+    const answer = run.answers.samePerson?.[subject];
+    if (answer === false) {
+      out.push(...groupBy(group, (row) => `${row.addressKey}|${row.mobile ?? ""}`).values());
+      continue;
+    }
+    if (answer === undefined) {
+      // Same name + same region = one customer (the settled rule) until the owner says otherwise.
+      const byAddress = addresses.length > 1;
+      const seen = new Set<string>();
+      const values: string[] = [];
+      for (const row of group) {
+        const key = byAddress ? row.addressKey : (row.mobile ?? "");
+        if (key === "" || seen.has(key)) continue;
+        seen.add(key);
+        values.push(String((byAddress ? row.data.address : row.mobile) ?? ""));
+      }
+      run.duplicates.set(subject, { subject, name, differs: byAddress ? "address" : "mobile", values, rowCount: group.length });
+    }
+    out.push(group);
+  }
+  return out;
+}
+
+/**
+ * Stages the customers of the given rows. `customerByRow` says which staged
+ * customer each row belongs to.
+ */
+export function stageCustomers(
+  run: Run,
+  rows: readonly TableRow[],
+): { customers: CustomerDraft[]; customerByRow: Map<number, string> } {
+  const read = rows.map((row) => readRow(run, row));
+  const customers: CustomerDraft[] = [];
+  const used = new Map<string, number>();
+
+  const add = (group: readonly CustomerRow[], baseRef: string) => {
+    const count = (used.get(baseRef) ?? 0) + 1;
+    used.set(baseRef, count);
+    const customer = merge(group, count === 1 ? baseRef : `${baseRef} #${count}`);
+    customers.push(customer);
+    return customer;
+  };
+
+  const named = groupBy(
+    read.filter((row) => row.nameKey !== null),
+    (row) => row.nameKey ?? "",
+  );
+  for (const [nameKey, group] of named) {
+    const existing = run.context.existingCustomers.filter((c) => c.nameKey === nameKey);
+    for (const person of splitName(run, nameKey, group)) {
+      const customer = add(person, nameKey);
+      if (existing.length === 0) continue;
+      const answer = run.answers.existingCustomers?.[customer.customerRef];
+      if (answer?.action === "LINK" && existing.some((c) => c.id === answer.customerId)) {
+        customer.link = { customerId: answer.customerId };
+      } else if (answer?.action !== "CREATE") {
+        // Always asked, never guessed: one line of the "Possible duplicate people" table.
+        run.duplicates.set(`existing:${customer.customerRef}`, {
+          subject: customer.customerRef,
+          name: String(customer.data.name ?? ""),
+          differs: "existing",
+          values: existing.map((c) => c.region),
+          existing: existing.map((c) => ({ customerId: c.id, region: c.region })),
+          rowCount: customer.rowNumbers.length,
+        });
+      }
+    }
+  }
+  for (const row of read) {
+    if (row.nameKey === null) add([row], `row-${row.rowNumber}`);
+  }
+
+  customers.sort((a, b) => (a.rowNumbers[0] ?? 0) - (b.rowNumbers[0] ?? 0));
+  const customerByRow = new Map<number, string>();
+  for (const customer of customers) {
+    for (const n of customer.rowNumbers) customerByRow.set(n, customer.customerRef);
+  }
+  return { customers, customerByRow };
+}

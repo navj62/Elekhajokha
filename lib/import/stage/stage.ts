@@ -1,0 +1,190 @@
+// lib/import/stage/stage.ts
+//
+// stageImport: a parsed table + a confirmed mapping + the answers given so
+// far -> staged customers, pledges and items with their issues, the open
+// file-wide questions, notices and counts. Pure: no database, no network.
+// Run it again with more answers and the open questions shrink.
+
+import type { ImportIssue } from "../types";
+import { fillDownMerges, resolveColumns } from "./columns";
+import { EXISTING_OPTIONS, SAME_PERSON_OPTIONS, stageCustomers } from "./customers";
+import { type PledgeDraft, continuationRows, stagePledges } from "./pledges";
+import { type Run, ask } from "./run";
+import type { Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge } from "./types";
+import { validateCustomer, validatePledge } from "./validate";
+
+const LAYOUT_OPTIONS = [
+  "One row per pledge",
+  "One row per item (several rows can be one pledge)",
+  "Customers only (no pledges)",
+];
+
+function noticeMessage(notice: Notice): string {
+  const n = notice.rowNumbers.length;
+  if (notice.kind === "PHOTO_DROPPED") {
+    return `${n} photo value${n === 1 ? " is" : "s are"} not https links (for example file names) and ${n === 1 ? "was" : "were"} not imported.`;
+  }
+  if (notice.kind === "SEVERAL_ITEMS") {
+    return `${n} row${n === 1 ? " looks" : "s look"} like several items in one cell. Each is kept as one item; edit ${n === 1 ? "it" : "them"} in the preview.`;
+  }
+  return notice.message;
+}
+
+/** Turns what the rows collected into the review tables and the counted questions. Each is one step. */
+function addTables(run: Run): void {
+  const purity = run.questions.get("PURITY");
+  if (purity) purity.combos = [...run.combos.values()];
+
+  const itemRows = [...run.itemSetup.values()];
+  const purityRows = [...run.purityNeeded.values()];
+  if (itemRows.length > 0 || purityRows.length > 0) {
+    run.questions.set("ITEM_SETUP", {
+      id: "ITEM_SETUP",
+      kind: "ITEM_SETUP",
+      field: "item.itemType",
+      message: "Set up the items in this file: choose the item type and the metal where the file does not say.",
+      itemRows,
+      ...(purityRows.length > 0 ? { purityRows } : {}),
+      rowCount: itemRows.reduce((sum, row) => sum + row.rowCount, 0),
+      decisions:
+        itemRows.reduce((sum, row) => sum + (row.needsType ? 1 : 0) + (row.needsMetal ? 1 : 0), 0) + purityRows.length,
+    });
+  }
+
+  const peopleRows = [...run.duplicates.values()];
+  if (peopleRows.length > 0) {
+    run.questions.set("DUPLICATE_PEOPLE", {
+      id: "DUPLICATE_PEOPLE",
+      kind: "DUPLICATE_PEOPLE",
+      field: "customer.name",
+      message:
+        "These names appear more than once with different details, or match a customer you already have. Decide each one: same person or different, link or new.",
+      options: [...SAME_PERSON_OPTIONS, ...EXISTING_OPTIONS],
+      peopleRows,
+      rowCount: peopleRows.reduce((sum, row) => sum + row.rowCount, 0),
+      decisions: peopleRows.length,
+    });
+  }
+
+  const mobiles = run.questions.get("INVALID_MOBILES");
+  if (mobiles) {
+    const n = mobiles.rowCount;
+    mobiles.message = `${n} mobile number${n === 1 ? " isn't" : "s aren't"} valid. Import ${n === 1 ? "that customer" : "those customers"} without a mobile?`;
+  }
+  const tola = run.questions.get("TOLA");
+  if (tola) {
+    const n = tola.rowCount;
+    tola.message = `${n} weight${n === 1 ? " is" : "s are"} written in tola. How many grams is one tola in this file?`;
+  }
+}
+
+function toStagedPledge(pledge: PledgeDraft): StagedPledge {
+  return {
+    rowRef: pledge.rowRef,
+    pledgeRef: pledge.pledgeRef,
+    customerRef: pledge.customerRef,
+    rowNumbers: pledge.rowNumbers,
+    data: pledge.data,
+    raw: pledge.raw,
+    items: pledge.items.map((item) => ({
+      rowRef: item.rowRef,
+      rowNumber: item.rowNumber,
+      data: item.data,
+      raw: item.raw,
+      issues: item.issues,
+    })),
+    issues: pledge.issues,
+  };
+}
+
+export function stageImport(input: StageInput): StageResult {
+  const { table, mapping, answers, context } = input;
+  const run: Run = {
+    headers: table.headers,
+    rows: fillDownMerges(table.rows, input.merges),
+    cols: resolveColumns(table.headers, mapping),
+    answers,
+    context,
+    now: input.now ?? new Date(),
+    questions: new Map(),
+    notices: new Map(),
+    combos: new Map(),
+    itemSetup: new Map(),
+    purityNeeded: new Map(),
+    duplicates: new Map(),
+    newItemTypes: new Set(),
+  };
+
+  let layout: StageLayout | "UNSURE" = mapping.layout;
+  if (layout === "UNSURE") {
+    if (answers.layout !== undefined) layout = answers.layout;
+    else {
+      ask(run, {
+        id: "LAYOUT",
+        kind: "LAYOUT",
+        field: "layout",
+        message: "How is the file laid out?",
+        options: LAYOUT_OPTIONS,
+      }, run.rows.length);
+    }
+  }
+  // Until the layout is known only customers are staged.
+  const effective: StageLayout = layout === "UNSURE" ? "CUSTOMERS_ONLY" : layout;
+
+  const continuation = continuationRows(run, effective);
+  const staged = stageCustomers(
+    run,
+    run.rows.filter((row) => !continuation.has(row.rowNumber)),
+  );
+  const pledgeDrafts =
+    effective === "CUSTOMERS_ONLY" ? [] : stagePledges(run, effective, staged.customerByRow, continuation);
+
+  for (const customer of staged.customers) validateCustomer(customer);
+  for (const pledge of pledgeDrafts) validatePledge(pledge);
+
+  addTables(run);
+
+  const customers: StagedCustomer[] = staged.customers.map((customer) => ({
+    rowRef: customer.rowRef,
+    customerRef: customer.customerRef,
+    rowNumbers: customer.rowNumbers,
+    data: customer.data,
+    raw: customer.raw,
+    link: customer.link,
+    issues: customer.issues,
+  }));
+  const pledges = pledgeDrafts.map(toStagedPledge);
+  const openQuestions = [...run.questions.values()];
+  const notices = [...run.notices.values()].map((notice) => ({ ...notice, message: noticeMessage(notice) }));
+
+  const issues: ImportIssue[] = [
+    ...customers.flatMap((customer) => customer.issues),
+    ...pledges.flatMap((pledge) => [...pledge.issues, ...pledge.items.flatMap((item) => item.issues)]),
+  ];
+  const rowQuestions = issues.filter((issue) => issue.kind === "question").length;
+  const decisions = openQuestions.reduce((sum, question) => sum + question.decisions, 0) + rowQuestions;
+
+  return {
+    layout,
+    customers,
+    pledges,
+    newItemTypes: [...run.newItemTypes],
+    openQuestions,
+    notices,
+    counts: {
+      rows: run.rows.length,
+      customers: customers.length,
+      customersLinked: customers.filter((customer) => customer.link !== null).length,
+      pledges: pledges.length,
+      items: pledges.reduce((sum, pledge) => sum + pledge.items.length, 0),
+      errors: issues.filter((issue) => issue.kind === "error").length,
+      fileQuestions: openQuestions.length,
+      itemTypeDecisions: [...run.itemSetup.values()].filter((row) => row.needsType).length,
+      rowQuestions,
+      steps: openQuestions.length + rowQuestions,
+      decisions,
+      notices: notices.length,
+    },
+    totalQuestions: decisions,
+  };
+}

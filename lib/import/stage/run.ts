@@ -1,0 +1,99 @@
+// lib/import/stage/run.ts
+//
+// State shared by the staging steps of one run: the mapped columns, the
+// answers, and the bags that collect file-wide questions and notices so each
+// is recorded once however many rows raise it.
+
+import type { FieldKey } from "../ai/fields";
+import { type NormResult, isIssue } from "../normalize/result";
+import type { CellValue, TableRow } from "../parse";
+import type { ImportIssue } from "../types";
+import type { ColumnIndex } from "./columns";
+import type { DuplicatePersonRow, FileAnswers, FileQuestion, ItemSetupRow, Metal, Notice, StageContext } from "./types";
+
+export type Run = {
+  headers: readonly string[];
+  rows: readonly TableRow[];
+  cols: ColumnIndex;
+  answers: FileAnswers;
+  context: StageContext;
+  now: Date;
+  questions: Map<string, FileQuestion>;
+  notices: Map<string, Notice>;
+  /** Item type and metal pairs seen, for the purity table question. */
+  combos: Map<string, { itemType: string; metal: Metal }>;
+  /** Lines of the "Item setup" table, by item key. */
+  itemSetup: Map<string, ItemSetupRow>;
+  /** Type and metal pairs the purity table has no value for yet. */
+  purityNeeded: Map<string, { itemType: string; metal: Metal }>;
+  /** Lines of the "Possible duplicate people" table, by subject. */
+  duplicates: Map<string, DuplicatePersonRow>;
+  /** Custom item types the owner approved creating. */
+  newItemTypes: Set<string>;
+};
+
+export function has(run: Run, key: FieldKey): boolean {
+  return run.cols[key] !== undefined;
+}
+
+export function cell(run: Run, row: TableRow, key: FieldKey): CellValue {
+  const at = run.cols[key];
+  return at === undefined ? null : (row.cells[at] ?? null);
+}
+
+export function header(run: Run, key: FieldKey): string {
+  const at = run.cols[key];
+  return at === undefined ? "" : (run.headers[at] ?? "");
+}
+
+export function column(run: Run, key: FieldKey): CellValue[] {
+  return run.rows.map((row) => cell(run, row, key));
+}
+
+/** Records a file-wide question once; later calls only add to its row count. */
+export function ask(run: Run, question: Omit<FileQuestion, "rowCount" | "decisions">, rows = 1): void {
+  const existing = run.questions.get(question.id);
+  if (existing) existing.rowCount += rows;
+  else run.questions.set(question.id, { ...question, rowCount: rows, decisions: 1 });
+}
+
+/** Records a notice once and lists the rows it is about. */
+export function note(run: Run, kind: string, rowNumber: number): void {
+  const existing = run.notices.get(kind);
+  if (existing) existing.rowNumbers.push(rowNumber);
+  else run.notices.set(kind, { kind, message: "", rowNumbers: [rowNumber] });
+}
+
+/** A staged entity while it is being built. `pending` fields wait for a file-wide answer. */
+export type Draft = {
+  data: Record<string, unknown>;
+  raw: Record<string, CellValue>;
+  issues: ImportIssue[];
+  pending: Set<string>;
+  /** field -> the field it was copied from; a copied field does not repeat its source's error. */
+  mirrors: Record<string, string>;
+};
+
+export function newDraft(): Draft {
+  return { data: {}, raw: {}, issues: [], pending: new Set(), mirrors: {} };
+}
+
+/** Stores a normalizer result on a draft: the value, or the issue. Returns the value (null on an issue or blank). */
+export function take<T>(draft: Draft, field: string, result: NormResult<T | null>): T | null {
+  if (isIssue(result)) {
+    draft.issues.push(result);
+    return null;
+  }
+  if (result.value !== null) draft.data[field] = result.value;
+  return result.value;
+}
+
+/** Keeps a link only when it is an https link; anything else is dropped and counted in a notice. */
+export function httpsOrDrop(run: Run, value: CellValue, rowNumber: number): string | undefined {
+  if (value === null) return undefined;
+  const text = String(value).trim();
+  if (text === "") return undefined;
+  if (/^https:\/\/\S+$/.test(text)) return text;
+  note(run, "PHOTO_DROPPED", rowNumber);
+  return undefined;
+}

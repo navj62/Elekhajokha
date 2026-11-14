@@ -1,0 +1,8 @@
+export * from "./types";
+export { stageImport } from "./stage";
+export { fillDownMerges, isPlainCounter, resolveColumns } from "./columns";
+export { cleanItemText, findLabel, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey } from "./itemType";
+export { detectMetal } from "./metal";
+export { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./duration";
+export { deriveStatus, readStatusWord } from "./status";
+export { lastAddressPart, samePersonAddressSubject, samePersonRegionSubject } from "./customers";

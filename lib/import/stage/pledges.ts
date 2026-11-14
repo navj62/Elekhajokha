@@ -1,0 +1,369 @@
+// lib/import/stage/pledges.ts
+//
+// Pledges from the rows: grouping by layout, and the pledge-level fields
+// (dates, amount, rate, compounding, status, duration). File-wide facts are
+// worked out once in `pledgeSetup`, so their questions are asked once.
+
+import { type DateOrder, detectDateOrder, normalizeDate } from "../normalize/dates";
+import { type RateUnit, applyRateUnit, detectRateUnit, normalizeRate } from "../normalize/interestRate";
+import { normalizeNumber } from "../normalize/numbers";
+import { cleanText, isEmptyCell, isIssue } from "../normalize/result";
+import { normalizeText } from "../normalize/text";
+import { type TableRow, cellText } from "../parse";
+import type { ImportIssue } from "../types";
+import { isPlainCounter } from "./columns";
+import { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./duration";
+import { type ItemDraft, buildItem } from "./items";
+import { type Draft, type Run, ask, cell, column, has, header, httpsOrDrop, newDraft, take } from "./run";
+import { STATUS_OPTIONS, deriveStatus, readCompounding, readStatusWord, statusKey } from "./status";
+import type { StageLayout } from "./types";
+
+export type PledgeDraft = Draft & {
+  rowRef: string;
+  pledgeRef: string;
+  customerRef: string;
+  rowNumbers: number[];
+  items: ItemDraft[];
+};
+
+type DurationMode = "NONE" | "MONTHS" | "DAYS" | "PERIODS" | "SKIP" | "ASK";
+
+export type PledgeSetup = {
+  /** The file has a real pledge number column (mapped, and not a 1, 2, 3 counter). */
+  refUsable: boolean;
+  dateOrder: Record<"pledgeDate" | "releaseDate", DateOrder | "ASK" | undefined>;
+  /** null = the unit question is open. */
+  rateUnit: RateUnit | null;
+  hasRateColumn: boolean;
+  duration: { mode: DurationMode; periodDays: number | null };
+};
+
+const DATE_ORDER_OPTIONS = ["Day first (31/12/2025)", "Month first (12/31/2025)"];
+
+function numberText(value: unknown): string | null {
+  const result = normalizeNumber(value, { rowRef: "", field: "" });
+  return isIssue(result) ? null : result.value;
+}
+
+export function pledgeSetup(run: Run): PledgeSetup {
+  let refUsable = has(run, "pledge.pledgeRef");
+  if (refUsable && isPlainCounter(column(run, "pledge.pledgeRef"))) {
+    refUsable = false;
+    run.notices.set("COUNTER_IGNORED", {
+      kind: "COUNTER_IGNORED",
+      message: `The column "${header(run, "pledge.pledgeRef")}" is a running number (1, 2, 3 ...), so it is not used as the pledge number.`,
+      rowNumbers: [],
+    });
+  }
+
+  const dateOrder: PledgeSetup["dateOrder"] = { pledgeDate: undefined, releaseDate: undefined };
+  for (const field of ["pledgeDate", "releaseDate"] as const) {
+    if (!has(run, `pledge.${field}`)) continue;
+    const found = detectDateOrder(column(run, `pledge.${field}`));
+    if (found.status === "DMY" || found.status === "MDY") dateOrder[field] = found.status;
+    else if (found.status !== "NOT_NEEDED") dateOrder[field] = run.answers.dateOrder?.[field] ?? "ASK";
+  }
+
+  const detected = has(run, "pledge.interestRate")
+    ? detectRateUnit(column(run, "pledge.interestRate"))
+    : { status: "NONE" as const };
+  // A rate column counts as present when any cell has something in it, even if
+  // no cell is a usable rate: those cells are errors, not a missing column.
+  const hasRateColumn =
+    has(run, "pledge.interestRate") && column(run, "pledge.interestRate").some((value) => !isEmptyCell(value));
+  const rateUnit = detected.status === "ASK" ? (run.answers.rateUnit ?? null) : "YEARLY";
+
+  const duration: PledgeSetup["duration"] = { mode: "NONE", periodDays: null };
+  if (has(run, "pledge.durationMonths")) {
+    const head = header(run, "pledge.durationMonths");
+    if (!isDayColumn(head)) duration.mode = "MONTHS";
+    else if (!allSmallCounts(column(run, "pledge.durationMonths").map(numberText))) duration.mode = "DAYS";
+    else {
+      duration.periodDays = headerNumber(head);
+      const answer = run.answers.duration;
+      duration.mode = answer === undefined || (answer === "PERIODS" && duration.periodDays === null) ? "ASK" : answer;
+    }
+  }
+  return { refUsable, dateOrder, rateUnit, hasRateColumn, duration };
+}
+
+function readDate(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableRow, field: "pledgeDate" | "releaseDate"): boolean {
+  if (!has(run, `pledge.${field}`)) return false;
+  const raw = cell(run, row, `pledge.${field}`);
+  pledge.raw[field] = raw;
+  const order = setup.dateOrder[field];
+  const result = normalizeDate(raw, { rowRef: pledge.rowRef, field }, order === "ASK" ? undefined : order, run.now);
+  if (order === "ASK" && isIssue(result) && result.kind === "question") {
+    pledge.pending.add(field);
+    ask(run, {
+      id: `DATE_ORDER:${field}`,
+      kind: "DATE_ORDER",
+      field: `pledge.${field}`,
+      message: `The dates in "${header(run, `pledge.${field}`)}" can be read as day/month or month/day. Which is it?`,
+      options: DATE_ORDER_OPTIONS,
+      subject: field,
+    });
+    return true;
+  }
+  return take(pledge, field, result) !== null || isIssue(result);
+}
+
+function readRate(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableRow): void {
+  if (!setup.hasRateColumn) {
+    if (run.answers.interestRate !== undefined) pledge.data.interestRate = run.answers.interestRate;
+    else {
+      pledge.pending.add("interestRate");
+      ask(run, {
+        id: "MISSING_RATE",
+        kind: "MISSING_RATE",
+        field: "pledge.interestRate",
+        message: "The file has no interest rate. What is the rate, in percent per year, for these pledges?",
+      });
+    }
+    return;
+  }
+  const ctx = { rowRef: pledge.rowRef, field: "interestRate" };
+  pledge.raw.interestRate = cell(run, row, "pledge.interestRate");
+  const rate = normalizeRate(cell(run, row, "pledge.interestRate"), ctx);
+  if (isIssue(rate)) {
+    pledge.issues.push(rate);
+    return;
+  }
+  if (setup.rateUnit === null) {
+    pledge.pending.add("interestRate");
+    ask(run, {
+      id: "RATE_UNIT",
+      kind: "RATE_UNIT",
+      field: "pledge.interestRate",
+      message: "The interest rates in the file are small. Are they per month or per year?",
+      options: ["Per month", "Per year"],
+    });
+    return;
+  }
+  if (rate.value !== null) take(pledge, "interestRate", applyRateUnit(rate.value, setup.rateUnit, ctx));
+}
+
+function readCompoundingFields(run: Run, pledge: PledgeDraft, row: TableRow): void {
+  const allow = cell(run, row, "pledge.allowCompounding");
+  if (!isEmptyCell(allow)) pledge.data.allowCompounding = allow;
+
+  if (has(run, "pledge.compoundingDuration")) {
+    const raw = cell(run, row, "pledge.compoundingDuration");
+    if (!isEmptyCell(raw)) pledge.data.compoundingDuration = readCompounding(String(raw));
+    return;
+  }
+  const answer = run.answers.compounding;
+  if (answer === undefined) {
+    pledge.pending.add("compoundingDuration");
+    ask(run, {
+      id: "COMPOUNDING",
+      kind: "COMPOUNDING",
+      field: "pledge.compoundingDuration",
+      message: "The file does not say how interest compounds. Does interest compound, and how often?",
+      options: ["No compounding (simple interest)", "Monthly", "Half-yearly", "Yearly"],
+    });
+    return;
+  }
+  pledge.data.compoundingDuration = answer.compoundingDuration;
+  if (!has(run, "pledge.allowCompounding")) pledge.data.allowCompounding = answer.allowCompounding;
+}
+
+function readStatus(run: Run, pledge: PledgeDraft, row: TableRow, hasReleaseDate: boolean): void {
+  const raw = cell(run, row, "pledge.status");
+  if (isEmptyCell(raw)) {
+    pledge.data.status = deriveStatus(hasReleaseDate);
+    return;
+  }
+  const key = statusKey(String(raw));
+  const status = readStatusWord(String(raw)) ?? run.answers.statusValues?.[key];
+  if (status !== undefined) {
+    pledge.data.status = status;
+    return;
+  }
+  // Staged with the derived status meanwhile, so no false "ACTIVE with a release date" error appears.
+  pledge.data.status = deriveStatus(hasReleaseDate);
+  pledge.pending.add("status");
+  ask(run, {
+    id: `STATUS_VALUE:${key}`,
+    kind: "STATUS_VALUE",
+    field: "pledge.status",
+    message: `What does the status "${cleanText(String(raw))}" mean?`,
+    options: STATUS_OPTIONS,
+    subject: key,
+  });
+}
+
+function readDuration(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableRow): void {
+  const { mode, periodDays } = setup.duration;
+  if (mode === "NONE" || mode === "SKIP") return;
+  const raw = cell(run, row, "pledge.durationMonths");
+  const ctx = { rowRef: pledge.rowRef, field: "durationMonths" };
+  const number = normalizeNumber(raw, ctx);
+  if (isIssue(number)) {
+    pledge.issues.push(number);
+    return;
+  }
+  // A blank or zero period means "not recorded".
+  if (number.value === null || Number(number.value) === 0) return;
+
+  if (mode === "ASK") {
+    const head = header(run, "pledge.durationMonths");
+    ask(run, {
+      id: "DURATION",
+      kind: "DURATION",
+      field: "pledge.durationMonths",
+      message: `The values in "${head}" are all between 1 and 12. What do they count?`,
+      options: [
+        ...(periodDays === null ? [] : [`Periods of ${periodDays} days`]),
+        "Days",
+        "Months",
+        "Do not import this column",
+      ],
+    });
+    return;
+  }
+  if (mode === "MONTHS") {
+    pledge.data.durationMonths = number.value;
+    return;
+  }
+  if (!/^\d+$/.test(number.value)) {
+    pledge.issues.push({ ...ctx, kind: "error", message: "Enter a whole number of days" });
+    return;
+  }
+  const days = Number(number.value) * (mode === "PERIODS" ? (periodDays ?? 1) : 1);
+  pledge.data.durationMonths = daysToMonths(days);
+}
+
+function buildPledge(run: Run, setup: PledgeSetup, rows: readonly TableRow[], pledgeRef: string, customerRef: string): PledgeDraft {
+  const first = rows[0] as TableRow;
+  const pledge: PledgeDraft = {
+    ...newDraft(),
+    rowRef: `pledge:${first.rowNumber}`,
+    pledgeRef,
+    customerRef,
+    rowNumbers: rows.map((row) => row.rowNumber),
+    items: rows.map((row) => buildItem(run, row)),
+  };
+  pledge.data.customerRef = customerRef;
+  pledge.data.pledgeRef = pledgeRef;
+  const ctx = (field: string) => ({ rowRef: pledge.rowRef, field });
+
+  readDate(run, setup, pledge, first, "pledgeDate");
+  const hasReleaseDate = readDate(run, setup, pledge, first, "releaseDate");
+  pledge.raw.loanAmount = cell(run, first, "pledge.loanAmount");
+  take(pledge, "loanAmount", normalizeNumber(cell(run, first, "pledge.loanAmount"), ctx("loanAmount")));
+  take(pledge, "salePrice", normalizeNumber(cell(run, first, "pledge.salePrice"), ctx("salePrice")));
+  take(pledge, "remark", normalizeText(cell(run, first, "pledge.remark"), ctx("remark")));
+  readRate(run, setup, pledge, first);
+  readCompoundingFields(run, pledge, first);
+  readStatus(run, pledge, first, hasReleaseDate);
+  readDuration(run, setup, pledge, first);
+  const photo = httpsOrDrop(run, cell(run, first, "pledge.itemPhoto"), first.rowNumber);
+  if (photo !== undefined) pledge.data.itemPhoto = photo;
+
+  // Later rows of the same pledge must not contradict the first.
+  for (const field of ["pledgeDate", "loanAmount"] as const) {
+    const base = cellText(cell(run, first, `pledge.${field}`));
+    const differs = rows.some((row) => {
+      const text = cellText(cell(run, row, `pledge.${field}`));
+      return text !== "" && text !== base;
+    });
+    if (differs) {
+      const issue: ImportIssue = { ...ctx(field), kind: "error", message: "The rows of this pledge have different values. Check which rows belong together" };
+      pledge.issues.push(issue);
+    }
+  }
+  return pledge;
+}
+
+/** Rows that only add an item to the pledge above them: no name, no date and no amount of their own. */
+export function continuationRows(run: Run, layout: StageLayout): Set<number> {
+  const out = new Set<number>();
+  if (layout !== "ROW_PER_ITEM") return out;
+  run.rows.forEach((row, i) => {
+    if (i === 0) return;
+    const blank = (["customer.name", "pledge.pledgeDate", "pledge.loanAmount"] as const).every((key) =>
+      isEmptyCell(cell(run, row, key)),
+    );
+    if (blank) out.add(row.rowNumber);
+  });
+  return out;
+}
+
+/** Groups the rows into pledges and builds each one. */
+export function stagePledges(
+  run: Run,
+  layout: Exclude<StageLayout, "CUSTOMERS_ONLY">,
+  customerByRow: ReadonlyMap<number, string>,
+  continuation: ReadonlySet<number>,
+): PledgeDraft[] {
+  const setup = pledgeSetup(run);
+  const groups: { ref: string; rows: TableRow[]; duplicate: boolean }[] = [];
+  const byKey = new Map<string, number>();
+  const usedRefs = new Set<string>();
+
+  const fileRef = (row: TableRow): string | null => {
+    if (!setup.refUsable) return null;
+    const text = cellText(cell(run, row, "pledge.pledgeRef"));
+    return text === "" ? null : text;
+  };
+  const open = (row: TableRow, wanted: string | null, key: string | null): void => {
+    let ref = wanted ?? `row-${row.rowNumber}`;
+    const duplicate = usedRefs.has(ref);
+    if (duplicate) ref = `${ref} (row ${row.rowNumber})`;
+    usedRefs.add(ref);
+    if (key !== null) byKey.set(key, groups.length);
+    groups.push({ ref, rows: [row], duplicate });
+  };
+
+  let groupByFields = false;
+  if (layout === "ROW_PER_ITEM" && !setup.refUsable) {
+    if (run.answers.groupItemRows === undefined) {
+      ask(run, {
+        id: "GROUP_ITEMS",
+        kind: "GROUP_ITEMS",
+        field: "pledge.pledgeRef",
+        message: "The file has no pledge number. Should rows with the same customer, date and amount be one pledge with several items?",
+        options: ["Yes, group them", "No, each row is its own pledge"],
+      }, run.rows.length);
+    } else groupByFields = run.answers.groupItemRows;
+  }
+
+  for (const row of run.rows) {
+    const last = groups[groups.length - 1];
+    if (layout === "ROW_PER_PLEDGE") {
+      open(row, fileRef(row), null);
+      continue;
+    }
+    const ref = fileRef(row);
+    if (continuation.has(row.rowNumber) && last && (ref === null || byKey.get(`ref:${ref}`) === groups.length - 1)) {
+      last.rows.push(row);
+      continue;
+    }
+    let key: string | null = null;
+    if (ref !== null) key = `ref:${ref}`;
+    else if (groupByFields) {
+      const date = cellText(cell(run, row, "pledge.pledgeDate"));
+      const amount = numberText(cell(run, row, "pledge.loanAmount")) ?? "";
+      const customer = customerByRow.get(row.rowNumber);
+      if (date !== "" && amount !== "" && customer !== undefined) key = `same:${customer}|${date}|${amount}`;
+    }
+    const at = key === null ? undefined : byKey.get(key);
+    if (at !== undefined) groups[at]?.rows.push(row);
+    else open(row, ref, key);
+  }
+
+  return groups.map((group) => {
+    const first = group.rows.find((row) => customerByRow.has(row.rowNumber)) ?? (group.rows[0] as TableRow);
+    const pledge = buildPledge(run, setup, group.rows, group.ref, customerByRow.get(first.rowNumber) ?? "");
+    if (group.duplicate) {
+      pledge.issues.push({
+        rowRef: pledge.rowRef,
+        field: "pledgeRef",
+        kind: "error",
+        message: "This pledge number is already used by an earlier row",
+      });
+    }
+    return pledge;
+  });
+}

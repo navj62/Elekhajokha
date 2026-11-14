@@ -1,0 +1,238 @@
+// lib/import/stage/types.ts
+//
+// Types for the staging step (docs/import-feature.md §4 step 5, §7, §8):
+// a parsed table plus a confirmed mapping becomes staged customers, pledges
+// and items with issues and questions. Pure and client-safe: no server imports.
+
+import type { ColumnMapping } from "../ai/mappingSchema";
+import type { DateOrder } from "../normalize/dates";
+import type { RateUnit } from "../normalize/interestRate";
+import type { CellValue, MergedRange, Table } from "../parse";
+import type { ImportIssue } from "../types";
+
+export type Metal = "GOLD" | "SILVER";
+export type Compounding = "MONTHLY" | "HALFYEARLY" | "YEARLY";
+export type StagedStatus = "ACTIVE" | "RELEASED" | "SOLD";
+export type StageLayout = "ROW_PER_PLEDGE" | "ROW_PER_ITEM" | "CUSTOMERS_ONLY";
+
+/** One row of the shop's PledgeItemType catalogue (isDefault OR owned by the shop). */
+export type CatalogueItemType = { id: string; label: string; isDefault: boolean };
+
+/** One of the shop's existing, not deleted customers. `nameKey` is normalizeNameKey(name). */
+export type ExistingCustomer = { id: string; nameKey: string; region: string };
+
+export type StageContext = {
+  itemTypes: readonly CatalogueItemType[];
+  existingCustomers: readonly ExistingCustomer[];
+};
+
+export type ItemTypeAnswer =
+  /** Use an existing catalogue type. */
+  | { action: "MAP"; label: string }
+  /** Create a new custom type for the shop at commit. */
+  | { action: "CREATE"; label: string };
+
+export type PurityAnswer =
+  /** One purity (percent) for all gold items and one for all silver items. */
+  | { mode: "DEFAULT"; gold: string; silver: string }
+  /** Purity (percent) per item type AND metal. */
+  | { mode: "TABLE"; rows: readonly { itemType: string; metal: Metal; purity: string }[] };
+
+export type ExistingCustomerAnswer = { action: "LINK"; customerId: string } | { action: "CREATE" };
+
+/**
+ * Answers given so far. Every key is optional: a missing answer leaves its
+ * question open. Keys of the per-type maps are the `subject` of the question.
+ */
+export type FileAnswers = {
+  layout?: StageLayout;
+  region?: { mode: "ONE"; value: string } | { mode: "FROM_ADDRESS" } | { mode: "FULL_ADDRESS" };
+  address?: { mode: "USE_REGION" } | { mode: "ONE"; value: string };
+  rateUnit?: RateUnit;
+  /** Percent per year, when the file has no rate column. */
+  interestRate?: string;
+  compounding?: { allowCompounding: boolean; compoundingDuration: Compounding };
+  dateOrder?: { pledgeDate?: DateOrder; releaseDate?: DateOrder };
+  /** One weight column: use it as both gross and net weight? */
+  singleWeight?: boolean;
+  weightUnits?: Record<string, "g" | "kg" | "mg">;
+  /** Weights written in tola: convert with this many grams per tola, or leave them for the owner to enter. */
+  tola?: { mode: "CONVERT"; gramsPerTola: string } | { mode: "MANUAL" };
+  /** Mobile numbers that are not valid: true imports those customers without a mobile. */
+  invalidMobiles?: boolean;
+  purity?: PurityAnswer;
+  metalByType?: Record<string, Metal>;
+  itemTypes?: Record<string, ItemTypeAnswer>;
+  duration?: "PERIODS" | "DAYS" | "MONTHS" | "SKIP";
+  /** ROW_PER_ITEM without a pledge number: group by same customer + date + amount? */
+  groupItemRows?: boolean;
+  statusValues?: Record<string, StagedStatus>;
+  /** "Possible duplicate people" answers, keyed by the line's `subject`. */
+  samePerson?: Record<string, boolean>;
+  /** Link-or-create answers for names that match an existing customer, keyed by customerRef. */
+  existingCustomers?: Record<string, ExistingCustomerAnswer>;
+};
+
+export type FileQuestionKind =
+  | "LAYOUT"
+  | "REGION"
+  | "ADDRESS"
+  | "RATE_UNIT"
+  | "MISSING_RATE"
+  | "COMPOUNDING"
+  | "DATE_ORDER"
+  | "SINGLE_WEIGHT"
+  | "WEIGHT_UNIT"
+  | "TOLA"
+  | "PURITY"
+  | "ITEM_SETUP"
+  | "DUPLICATE_PEOPLE"
+  | "INVALID_MOBILES"
+  | "DURATION"
+  | "GROUP_ITEMS"
+  | "STATUS_VALUE";
+
+/** One line of the "Item setup" table: an item text that needs a type and/or a metal. */
+export type ItemSetupRow = {
+  /** Key for FileAnswers.itemTypes and FileAnswers.metalByType. */
+  key: string;
+  /** The item text, cleaned, as first written in the file. */
+  text: string;
+  rowCount: number;
+  needsType: boolean;
+  /** A catalogue type to pre-select; the owner confirms it. */
+  suggestedType?: string;
+  needsMetal: boolean;
+};
+
+/**
+ * One line of the "Possible duplicate people" table. Two kinds of line:
+ * the name appears in the file with different details (same person or
+ * different people), or the name matches a customer the shop already has
+ * (link to that customer or create a new one).
+ */
+export type DuplicatePersonRow = {
+  /**
+   * Key of the answer: FileAnswers.samePerson for "region" / "address" /
+   * "mobile" lines; FileAnswers.existingCustomers (the customerRef) for
+   * "existing" lines.
+   */
+  subject: string;
+  name: string;
+  differs: "region" | "address" | "mobile" | "existing";
+  /** The differing values; for "existing", the regions of the matching customers. */
+  values: string[];
+  /** "existing" only: the customers that can be linked to. */
+  existing?: { customerId: string; region: string }[];
+  rowCount: number;
+};
+
+/**
+ * One step for the owner: a question asked once for the whole file or a
+ * column, or a review table with one decision per line.
+ */
+export type FileQuestion = {
+  /** Stable id: the kind, plus ":" + subject for per-value questions. */
+  id: string;
+  kind: FileQuestionKind;
+  /** Target field the answer feeds, e.g. "item.metalType". */
+  field: string;
+  message: string;
+  options?: string[];
+  /** What the question is about: a status word, a unit word, a date column. */
+  subject?: string;
+  /** PURITY only: the item type and metal pairs found in the file. */
+  combos?: { itemType: string; metal: Metal }[];
+  /** ITEM_SETUP only: the item texts to set up. */
+  itemRows?: ItemSetupRow[];
+  /** ITEM_SETUP only, purity mode "per type": the type and metal pairs with no purity yet. */
+  purityRows?: { itemType: string; metal: Metal }[];
+  /** DUPLICATE_PEOPLE only. */
+  peopleRows?: DuplicatePersonRow[];
+  /** How many data rows the answer affects. */
+  rowCount: number;
+  /** Individual decisions inside this step: 1 for a plain question, one per cell to fill for a table. */
+  decisions: number;
+};
+
+/** Something the owner should know that needs no answer and blocks nothing. */
+export type Notice = { kind: string; message: string; rowNumbers: number[] };
+
+export type StagedCustomer = {
+  /** "customer:<first sheet row>". */
+  rowRef: string;
+  customerRef: string;
+  rowNumbers: number[];
+  /** Normalized values, shaped for CustomerImportSchema. */
+  data: Record<string, unknown>;
+  raw: Record<string, CellValue>;
+  /** Set when the owner chose to link to an existing customer. */
+  link: { customerId: string } | null;
+  issues: ImportIssue[];
+};
+
+export type StagedItem = {
+  /** "item:<sheet row>". */
+  rowRef: string;
+  rowNumber: number;
+  /** Normalized values, shaped for PledgeItemImportSchema. */
+  data: Record<string, unknown>;
+  raw: Record<string, CellValue>;
+  issues: ImportIssue[];
+};
+
+export type StagedPledge = {
+  /** "pledge:<first sheet row>". */
+  rowRef: string;
+  pledgeRef: string;
+  customerRef: string;
+  rowNumbers: number[];
+  /** Normalized values, shaped for PledgeImportSchema (without `items`). */
+  data: Record<string, unknown>;
+  raw: Record<string, CellValue>;
+  items: StagedItem[];
+  issues: ImportIssue[];
+};
+
+export type StageCounts = {
+  rows: number;
+  customers: number;
+  customersLinked: number;
+  pledges: number;
+  items: number;
+  errors: number;
+  /** Open file-wide steps (plain questions and review tables). */
+  fileQuestions: number;
+  /** Item texts in the Item setup table that still need a type. */
+  itemTypeDecisions: number;
+  /** Questions that sit on a single row. */
+  rowQuestions: number;
+  /** Steps for the owner: file-wide steps plus row questions. */
+  steps: number;
+  /** Individual decisions: every line of every table, every plain question, every row question. */
+  decisions: number;
+  notices: number;
+};
+
+export type StageResult = {
+  layout: StageLayout | "UNSURE";
+  customers: StagedCustomer[];
+  pledges: StagedPledge[];
+  /** Custom item types the owner approved; created at commit. */
+  newItemTypes: string[];
+  openQuestions: FileQuestion[];
+  notices: Notice[];
+  counts: StageCounts;
+  /** Individual decisions still open (same as counts.decisions). */
+  totalQuestions: number;
+};
+
+export type StageInput = {
+  table: Table;
+  merges: readonly MergedRange[];
+  mapping: ColumnMapping;
+  answers: FileAnswers;
+  context: StageContext;
+  /** Only for the two-digit-year pivot; tests pass a fixed value. */
+  now?: Date;
+};
