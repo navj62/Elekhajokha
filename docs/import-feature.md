@@ -29,6 +29,7 @@ Read this whole file and `CLAUDE.md` before starting any phase. Work on **one ph
 | Topic | Decision |
 |---|---|
 | Uncertainty | Whenever something is ambiguous, ask the user. Never guess. |
+| Unsure = "Needs your check" | When staging is unsure about people, pledges or items, it never guesses and never pre-selects an answer. It marks the affected rows **"Needs your check"** with the reason, and the import stays blocked until the owner fixes, answers or excludes them. Examples: same name and same pledge number but a different town, address or mobile; an item whose pledge number belongs to two customers. Label suggestions in the Item setup table (Tops → Earrings, लेडीज अंगूठी → Ring) are owner-confirmed spellings, not guesses about people or pledges, and stay. |
 | Review | In-app editable preview. |
 | Rows still broken at import | User can **exclude** rows; excluded rows are dropped. Included rows must have zero errors and zero open questions. |
 | Scope of files | Version 1 can import customers only, from files with no pledge columns. |
