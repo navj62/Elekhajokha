@@ -265,3 +265,41 @@ describe("bug 6: a row that joins a pledge by number with blank customer fields 
     ]);
   });
 });
+
+describe("bug 8: grouping compares normalized amounts and dates, not raw text", () => {
+  it("one amount written three ways is one pledge with no error", () => {
+    const r = stage(
+      table(FULL_HEADERS, [
+        fullRow({ Amount: "5000" }),
+        fullRow({ Amount: "5,000", Item: "Chain" }),
+        fullRow({ Amount: "5000.00", Item: "Pendant" }),
+      ]),
+      perItemNoRef,
+      { groupItemRows: true },
+    );
+    expect(r.pledges.map((p) => [p.rowNumbers, p.issues])).toEqual([[[2, 3, 4], []]]);
+  });
+
+  it("one date written three ways is one pledge with no error", () => {
+    const r = stage(
+      table(FULL_HEADERS, [
+        fullRow({ Date: "03/04/2026" }),
+        fullRow({ Date: "3/4/2026", Item: "Chain" }),
+        fullRow({ Date: "03-04-2026", Item: "Pendant" }),
+      ]),
+      perItemNoRef,
+      { groupItemRows: true, dateOrder: { pledgeDate: "DMY" } },
+    );
+    expect(r.pledges.map((p) => [p.rowNumbers, p.data.pledgeDate, p.issues])).toEqual([[[2, 3, 4], "2026-04-03", []]]);
+  });
+
+  it("rows of one pledge number: the same amount written differently is not a contradiction", () => {
+    const r = stage(table(FULL_HEADERS, [fullRow(), fullRow({ Amount: "5,000.00", Item: "Chain" })]), perItem);
+    expect(r.pledges.map((p) => [p.rowNumbers, p.issues])).toEqual([[[2, 3], []]]);
+  });
+
+  it("a real difference is still a contradiction", () => {
+    const r = stage(table(FULL_HEADERS, [fullRow(), fullRow({ Amount: "5,001", Item: "Chain" })]), perItem);
+    expect(r.pledges[0]?.issues.map((i) => i.field)).toEqual(["loanAmount"]);
+  });
+});

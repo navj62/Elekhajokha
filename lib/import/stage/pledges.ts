@@ -7,6 +7,7 @@
 import { FIELD_KEYS } from "../ai/fields";
 import { type DateOrder, detectDateOrder, normalizeDate } from "../normalize/dates";
 import { type RateUnit, applyRateUnit, detectRateUnit, normalizeRate } from "../normalize/interestRate";
+import { trimDecimal } from "../normalize/decimal";
 import { normalizeNumber } from "../normalize/numbers";
 import { cleanText, isEmptyCell, isIssue } from "../normalize/result";
 import { normalizeText } from "../normalize/text";
@@ -49,6 +50,27 @@ function numberText(value: unknown): string | null {
 /** The pledge number column is mapped and is not a plain 1, 2, 3 counter. */
 function pledgeRefUsable(run: Run): boolean {
   return has(run, "pledge.pledgeRef") && !isPlainCounter(column(run, "pledge.pledgeRef"));
+}
+
+/**
+ * A pledge date or amount in a form that compares equal however it is
+ * written: an ISO date, a decimal without trailing zeros ("5,000.00" ->
+ * "5000"). "" when blank. A value that cannot be normalized yet (a date whose
+ * day/month order is still asked, a bad number) compares by its text.
+ */
+function comparable(run: Run, setup: PledgeSetup, row: TableRow, field: "pledgeDate" | "loanAmount"): string {
+  const raw = cell(run, row, `pledge.${field}`);
+  if (isEmptyCell(raw)) return "";
+  const ctx = { rowRef: "", field };
+  if (field === "loanAmount") {
+    const result = normalizeNumber(raw, ctx);
+    if (!isIssue(result) && result.value !== null) return trimDecimal(result.value);
+  } else {
+    const order = setup.dateOrder.pledgeDate;
+    const result = normalizeDate(raw, ctx, order === "ASK" ? undefined : order, run.now);
+    if (!isIssue(result) && result.value !== null) return result.value;
+  }
+  return `text:${cellText(raw)}`;
 }
 
 export function pledgeSetup(run: Run): PledgeSetup {
@@ -268,10 +290,10 @@ function buildPledge(run: Run, setup: PledgeSetup, rows: readonly TableRow[], pl
 
   // Later rows of the same pledge must not contradict the first.
   for (const field of ["pledgeDate", "loanAmount"] as const) {
-    const base = cellText(cell(run, first, `pledge.${field}`));
+    const base = comparable(run, setup, first, field);
     const differs = rows.some((row) => {
-      const text = cellText(cell(run, row, `pledge.${field}`));
-      return text !== "" && text !== base;
+      const value = comparable(run, setup, row, field);
+      return value !== "" && value !== base;
     });
     if (differs) {
       const issue: ImportIssue = { ...ctx(field), kind: "error", message: "The rows of this pledge have different values. Check which rows belong together" };
@@ -411,8 +433,8 @@ export function stagePledges(
 
     let key: string | null = null;
     if (groupByFields) {
-      const date = cellText(cell(run, row, "pledge.pledgeDate"));
-      const amount = numberText(cell(run, row, "pledge.loanAmount")) ?? "";
+      const date = comparable(run, setup, row, "pledgeDate");
+      const amount = comparable(run, setup, row, "loanAmount");
       if (date !== "" && amount !== "" && customer !== undefined) key = `same:${customer}|${date}|${amount}`;
     }
     const at = key === null ? undefined : byKey.get(key);
