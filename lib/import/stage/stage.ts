@@ -112,7 +112,7 @@ export function stageImport(input: StageInput): StageResult {
     itemSetup: new Map(),
     purityNeeded: new Map(),
     duplicates: new Map(),
-    newItemTypes: new Set(),
+    newItemTypes: new Map(),
   };
 
   let layout: StageLayout | "UNSURE" = mapping.layout;
@@ -169,7 +169,7 @@ export function stageImport(input: StageInput): StageResult {
     layout,
     customers,
     pledges,
-    newItemTypes: [...run.newItemTypes],
+    newItemTypes: [...run.newItemTypes.values()],
     openQuestions,
     notices,
     counts: {

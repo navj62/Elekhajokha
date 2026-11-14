@@ -81,11 +81,13 @@ function readTypeAndMetal(
     const answer = run.answers.itemTypes?.[key];
     if (answer?.action === "MAP") label = findLabel(answer.label, run.context.itemTypes);
     else if (answer?.action === "CREATE" && cleanText(answer.label) !== "") {
-      const created = cleanText(answer.label);
+      const created = cleanText(answer.label).normalize("NFC").replace(/\s+/g, " ");
       label = findLabel(created, run.context.itemTypes);
       if (label === null) {
-        label = created;
-        run.newItemTypes.add(created);
+        // One new type per name, whatever its case, spacing or Unicode form: labelled as first written.
+        const key = labelKey(created);
+        label = run.newItemTypes.get(key) ?? created;
+        run.newItemTypes.set(key, label);
       }
     }
   }

@@ -303,3 +303,39 @@ describe("bug 8: grouping compares normalized amounts and dates, not raw text", 
     expect(r.pledges[0]?.issues.map((i) => i.field)).toEqual(["loanAmount"]);
   });
 });
+
+describe("bug 9: new item type names are de-duplicated case-insensitively", () => {
+  const perPledge = mapping("ROW_PER_PLEDGE", FULL_MAPPING);
+
+  it("Jhumka and jhumka are one new type, labelled as first written", () => {
+    const t = table(FULL_HEADERS, [fullRow({ No: "1x", Item: "Tops" }), fullRow({ No: "2x", Item: "Kada" })]);
+    const r = stage(t, perPledge, {
+      itemTypes: { tops: { action: "CREATE", label: "Jhumka" }, kada: { action: "CREATE", label: "jhumka" } },
+    });
+    expect(r.newItemTypes).toEqual(["Jhumka"]);
+    expect(r.pledges.map((p) => p.items[0]?.data.itemType)).toEqual(["Jhumka", "Jhumka"]);
+  });
+
+  it("spacing and Unicode form do not make a second type", () => {
+    const decomposed = "कड़ा".normalize("NFD");
+    const t = table(FULL_HEADERS, [
+      fullRow({ No: "1x", Item: "Tops" }),
+      fullRow({ No: "2x", Item: "Hasli" }),
+      fullRow({ No: "3x", Item: "Mangalsutra" }),
+    ]);
+    const r = stage(t, perPledge, {
+      itemTypes: {
+        tops: { action: "CREATE", label: "कड़ा Set" },
+        hasli: { action: "CREATE", label: `  ${decomposed}   set ` },
+        mangalsutra: { action: "CREATE", label: "Mangalsutra" },
+      },
+    });
+    expect(r.newItemTypes).toEqual(["कड़ा Set", "Mangalsutra"]);
+    // Stored trimmed, NFC and with single spaces.
+    const spaced = stage(table(FULL_HEADERS, [fullRow({ No: "1x", Item: "Tops" })]), perPledge, {
+      itemTypes: { tops: { action: "CREATE", label: `  ${decomposed}   Set ` } },
+    });
+    expect(spaced.newItemTypes).toEqual(["कड़ा Set"]);
+    expect(r.pledges.map((p) => p.items[0]?.data.itemType)).toEqual(["कड़ा Set", "कड़ा Set", "Mangalsutra"]);
+  });
+});

@@ -28,8 +28,8 @@ export type Run = {
   purityNeeded: Map<string, { itemType: string; metal: Metal }>;
   /** Lines of the "Possible duplicate people" table, by subject. */
   duplicates: Map<string, DuplicatePersonRow>;
-  /** Custom item types the owner approved creating. */
-  newItemTypes: Set<string>;
+  /** Custom item types the owner approved creating: label key (NFC, lower case, single spaces) -> label as first written. */
+  newItemTypes: Map<string, string>;
 };
 
 export function has(run: Run, key: FieldKey): boolean {
