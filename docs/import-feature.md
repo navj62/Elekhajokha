@@ -19,7 +19,7 @@ Read this whole file and `CLAUDE.md` before starting any phase. Work on **one ph
 
 ## 2. Scope of version 1
 
-- **In:** `.xlsx` and `.csv`, up to **2,000 data rows** and **5 MB**.
+- **In:** `.xlsx` and `.csv`, up to **2,000 data rows** and **4 MB** (Vercel rejects request bodies over 4.5 MB).
 - **Out (later):** PDFs, scanned registers and photos, background job queues, importing payment/transaction history.
 
 ---
@@ -62,6 +62,13 @@ Read this whole file and `CLAUDE.md` before starting any phase. Work on **one ph
 | Parser | `exceljs` (already a production dependency). Do not add SheetJS to runtime. |
 | Locks and rate limits | Database-based (no Redis in this project). |
 | AI model | Free tier, behind an OpenAI-compatible interface configured by env vars (section 6). |
+| Upload | The file is parsed inside the upload request and **the file itself is never stored**. Only the parsed sheet is kept (until commit, discard or retention cleanup). The upload cap is **4 MB**, checked on `Content-Length` and on the actual bytes. Several sheets → the sheet list is returned and the browser sends the same file again with the chosen sheet; nothing is stored in between. |
+| Retention | Staged data, and anything else that holds file contents (the parsed sheet, edits, answers), is deleted **7 days after the last activity** on an import that was never committed. The cleanup job is Phase 7. |
+| Daily limits | Per shop per day (IST calendar day): at most **10 uploads** and **5 AI mapping calls**. A mapping reused from the cache does not count. Over the AI limit → manual mapping, never an error. A discarded import still counts as an upload. |
+| Discard | Discarding an uncommitted import deletes its parsed sheet, staged rows, edits and answers and keeps an empty record with status `DISCARDED`, so the daily upload limit cannot be bypassed. |
+| Excluding | An exclusion is a set of sheet rows. Excluding a customer excludes their rows and their pledges' rows. Excluding a pledge that is the customer's only row drops the customer too. Excluding one item of a pledge with several items drops only that item. |
+| Mapping change | When a confirmed mapping is replaced by a different one, row edits, exclusions, placements and row answers are kept. Every file-wide answer about a column's values is cleared and asked again: rate unit, date order, single weight column, duration unit, weight-unit words, tola, status words, invalid mobiles. |
+| Item hint: tops | tops / टॉप्स is pre-selected as **Earrings** in the Item setup table; the owner confirms it. It is a suggestion, never a match. |
 
 ---
 
@@ -92,7 +99,7 @@ All new; existing tables are not altered except one additive enum value.
 - `ImportRow`: id, importId, rowNumber, kind (`CUSTOMER`/`PLEDGE`/`ITEM`), ref keys (`customerRef`, `pledgeRef`), data (Json, normalized), raw (Json), issues (Json array of `ImportIssue`), excluded (bool), timestamps. Index on (importId, kind).
 - `ImportedRecord`: id, importId, importRowId, entityType (`CUSTOMER`/`PLEDGE`/`ITEM_TYPE`), entityId, action (`CREATED`/`LINKED`), createdAt. **Unique on (importId, importRowId, entityType)** — this makes commit idempotent and resumable.
 - `AuditAction` enum: add `IMPORTED`.
-- Uploaded files and staged rows contain personal data: delete after a retention period (ask me for the period).
+- Uploaded files are never stored. The parsed sheet and staged rows contain personal data: deleted 7 days after the last activity on an import that was never committed (section 3; cleanup job in Phase 7).
 
 ```ts
 type ImportIssue = {
@@ -228,14 +235,14 @@ Vercel functions here get at most 60 seconds, so commit runs as **several reques
 
 **Uploads**
 - Only `.xlsx` and `.csv`; check content (xlsx starts with `PK`), not just the extension.
-- Limits: 5 MB, 2,000 data rows, caps on columns, sheets and total cells. Prefer the `exceljs` streaming reader so oversized or compressed "bomb" files are stopped early.
+- Limits: 4 MB, 2,000 data rows, caps on columns, sheets and total cells. Prefer the `exceljs` streaming reader so oversized or compressed "bomb" files are stopped early.
 - Formula cells are read as cached values; never evaluated.
 - Never spread parsed objects into Prisma calls; only fields that passed `targetSchema.ts` (strict) reach the database.
 
 **Access**
 - Clerk auth, server-side subscription check, feature flag and tenant scoping on every import route (`proxy.ts` only checks sign-in).
 - Never trust an id alone: every lookup is scoped, e.g. `where: { id, userId }`.
-- Rate limits per shop on upload, AI mapping and commit, counted from `Import` rows (limits: ask me).
+- Rate limits per shop per day, counted from `Import` rows: 10 uploads, 5 AI mapping calls (section 3). Commit limit: ask me in Phase 6.
 
 **AI**
 - Only masked samples are sent; Aadhaar never. Output validated and confirmed by the user; it can never trigger actions. Works without AI.
@@ -243,7 +250,7 @@ Vercel functions here get at most 60 seconds, so commit runs as **several reques
 **Data and logs**
 - No personal data in logs, error messages or analytics.
 - Never read or use the real migration files or `seed-*-log.json` in the repo root as fixtures.
-- Uploaded files and staged rows deleted after the retention period.
+- The uploaded file is never stored. The parsed sheet, staged rows, edits and answers are deleted 7 days after the last activity on an uncommitted import.
 
 **Before merge**
 - Typecheck, tests (including `IMPORT_DB_TESTS` on `import-dev`), CI lint and build pass.
@@ -253,8 +260,7 @@ Vercel functions here get at most 60 seconds, so commit runs as **several reques
 
 ## 15. Open questions to ask me when you reach them
 
-- Retention period for uploaded files and staged rows.
-- Rate-limit numbers.
+- Settled (section 3): retention is 7 days after the last activity; limits are 10 uploads and 5 AI mapping calls per shop per day. Still open for Phase 6: a commit rate limit.
 - Which subscription plans get the feature.
 - How undo treats `IMPORTED` audit rows.
 - Settled: rows with a release date import as RELEASED. Still open for Phase 6: what an imported released pledge stores (interest settled, amount received, release audit).
