@@ -4,6 +4,7 @@
 // a parsed table plus a confirmed mapping becomes staged customers, pledges
 // and items with issues and questions. Pure and client-safe: no server imports.
 
+import type { FieldKey } from "../ai/fields";
 import type { ColumnMapping } from "../ai/mappingSchema";
 import type { DateOrder } from "../normalize/dates";
 import type { RateUnit } from "../normalize/interestRate";
@@ -201,6 +202,8 @@ export type StagedUnplacedItem = {
   data: Record<string, unknown>;
   raw: Record<string, CellValue>;
   issues: ImportIssue[];
+  /** The pledges that carry this pledge number: the owner places the item into one of them. */
+  candidates: { rowRef: string; customerRef: string }[];
 };
 
 export type StagedPledge = {
@@ -257,12 +260,41 @@ export type StageResult = {
   totalQuestions: number;
 };
 
+/** "ROW": the sheet row stages nothing. "ITEM": the row's item is dropped; the row still carries its pledge. */
+export type RowExclusion = "ROW" | "ITEM";
+
+/** Answers to questions that sit on one row. */
+export const ROW_ANSWER_GRAMS = "GRAMS";
+export const PURITY_ANSWERS = ["karat", "fineness", "percent"] as const;
+
+/**
+ * The owner's decisions about single sheet rows, applied on every run so a
+ * later answer never wipes them. All keyed by sheet row number.
+ */
+export type RowChanges = {
+  /**
+   * Edited values: sheet row -> field -> the value as the owner typed it (null = blank).
+   * An edit is read like a file value, in the app's own units: grams, percent
+   * per year, months.
+   */
+  overrides?: ReadonlyMap<number, Partial<Record<FieldKey, CellValue>>>;
+  /**
+   * Row questions: "item.grossWeight" -> ROW_ANSWER_GRAMS (the heavy gold item
+   * is in grams); "item.purity" -> one of PURITY_ANSWERS.
+   */
+  rowAnswers?: ReadonlyMap<number, Partial<Record<FieldKey, string>>>;
+  exclusions?: ReadonlyMap<number, RowExclusion>;
+  /** Unplaced item's sheet row -> the first sheet row of the pledge it goes into. */
+  placements?: ReadonlyMap<number, number>;
+};
+
 export type StageInput = {
   table: Table;
   merges: readonly MergedRange[];
   mapping: ColumnMapping;
   answers: FileAnswers;
   context: StageContext;
+  rowChanges?: RowChanges;
   /** Only for the two-digit-year pivot; tests pass a fixed value. */
   now?: Date;
 };

@@ -125,7 +125,9 @@ describe("1_php_ledger_export.csv", () => {
   it("with the fixture answers nothing is left to ask", () => {
     const r = run(f, fixtureAnswers(f));
     expect(shape(r)).toEqual({ customers: 41, pledges: 60, items: 60, steps: 0, decisions: 0, errors: 18 });
-    expect(r.newItemTypes).toHaveLength(7);
+    // Tops is pre-selected as Earrings (owner rule), so it is mapped, not created: 6 new types, not 7.
+    expect(r.newItemTypes).toHaveLength(6);
+    expect(r.newItemTypes.map((label) => label.toLowerCase())).not.toContain("tops");
   });
 
   it("5 existing customers with matching names add 5 'link or new' lines to the same table", () => {
@@ -229,7 +231,8 @@ describe("4_messy_ledger_hindi.xlsx", () => {
   it("with the fixture answers: nothing left; 15-day periods become months", () => {
     const r = run(f, fixtureAnswers(f));
     expect(shape(r)).toEqual({ customers: 36, pledges: 58, items: 58, steps: 0, decisions: 0, errors: 6 });
-    expect(r.newItemTypes).toHaveLength(8);
+    // Tops / टॉप्स is pre-selected as Earrings (owner rule): 7 new types, not 8.
+    expect(r.newItemTypes).toHaveLength(7);
     const months = r.pledges.map((p) => p.data.durationMonths).filter((v) => v !== undefined);
     expect(months).toHaveLength(35);
     expect(months.slice(0, 8)).toEqual(["0.5", "5", "0.5", "0.5", "2.5", "0.5", "0.5", "1"]);

@@ -17,7 +17,7 @@ import { isPlainCounter } from "./columns";
 import type { OpenLines } from "./customers";
 import { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./duration";
 import { type ItemDraft, buildItem } from "./items";
-import { type Draft, type Run, ask, cell, column, has, header, httpsOrDrop, newDraft, take } from "./run";
+import { type Draft, type Run, ask, cell, column, edited, fileCell, has, hasFor, header, httpsOrDrop, newDraft, take } from "./run";
 import { STATUS_OPTIONS, deriveStatus, readCompounding, readStatusWord, statusKey } from "./status";
 import type { StageLayout } from "./types";
 
@@ -30,7 +30,7 @@ export type PledgeDraft = Draft & {
 };
 
 /** An item row that belongs to no pledge (see StagedUnplacedItem). */
-export type UnplacedDraft = { item: ItemDraft; pledgeRef: string };
+export type UnplacedDraft = { item: ItemDraft; pledgeRef: string; candidates: { rowRef: string; customerRef: string }[] };
 
 type DurationMode = "NONE" | "MONTHS" | "DAYS" | "PERIODS" | "SKIP" | "ASK";
 
@@ -132,9 +132,9 @@ export function pledgeSetup(run: Run): PledgeSetup {
 }
 
 function readDate(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableRow, field: "pledgeDate" | "releaseDate"): boolean {
-  if (!has(run, `pledge.${field}`)) return false;
+  if (!hasFor(run, row, `pledge.${field}`)) return false;
   const raw = cell(run, row, `pledge.${field}`);
-  pledge.raw[field] = raw;
+  pledge.raw[field] = fileCell(run, row, `pledge.${field}`);
   const order = setup.dateOrder[field];
   const result = normalizeDate(raw, { rowRef: pledge.rowRef, field }, order === "ASK" ? undefined : order, run.now);
   if (order === "ASK" && isIssue(result) && result.kind === "question") {
@@ -153,7 +153,9 @@ function readDate(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableR
 }
 
 function readRate(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableRow): void {
-  if (!setup.hasRateColumn) {
+  // An edited rate is percent per year, whatever unit the column is in.
+  const isEdit = edited(run, row, "pledge.interestRate");
+  if (!setup.hasRateColumn && !isEdit) {
     if (run.answers.interestRate !== undefined) pledge.data.interestRate = run.answers.interestRate;
     else {
       pledge.pending.add("interestRate");
@@ -167,13 +169,14 @@ function readRate(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableR
     return;
   }
   const ctx = { rowRef: pledge.rowRef, field: "interestRate" };
-  pledge.raw.interestRate = cell(run, row, "pledge.interestRate");
+  if (setup.hasRateColumn) pledge.raw.interestRate = fileCell(run, row, "pledge.interestRate");
   const rate = normalizeRate(cell(run, row, "pledge.interestRate"), ctx);
   if (isIssue(rate)) {
     pledge.issues.push(rate);
     return;
   }
-  if (setup.rateUnit === null) {
+  const unit = isEdit ? "YEARLY" : setup.rateUnit;
+  if (unit === null) {
     pledge.pending.add("interestRate");
     ask(run, {
       id: "RATE_UNIT",
@@ -184,14 +187,14 @@ function readRate(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableR
     });
     return;
   }
-  if (rate.value !== null) take(pledge, "interestRate", applyRateUnit(rate.value, setup.rateUnit, ctx));
+  if (rate.value !== null) take(pledge, "interestRate", applyRateUnit(rate.value, unit, ctx));
 }
 
 function readCompoundingFields(run: Run, pledge: PledgeDraft, row: TableRow): void {
   const allow = cell(run, row, "pledge.allowCompounding");
   if (!isEmptyCell(allow)) pledge.data.allowCompounding = allow;
 
-  if (has(run, "pledge.compoundingDuration")) {
+  if (hasFor(run, row, "pledge.compoundingDuration")) {
     const raw = cell(run, row, "pledge.compoundingDuration");
     if (!isEmptyCell(raw)) pledge.data.compoundingDuration = readCompounding(String(raw));
     return;
@@ -209,7 +212,7 @@ function readCompoundingFields(run: Run, pledge: PledgeDraft, row: TableRow): vo
     return;
   }
   pledge.data.compoundingDuration = answer.compoundingDuration;
-  if (!has(run, "pledge.allowCompounding")) pledge.data.allowCompounding = answer.allowCompounding;
+  if (!hasFor(run, row, "pledge.allowCompounding")) pledge.data.allowCompounding = answer.allowCompounding;
 }
 
 function readStatus(run: Run, pledge: PledgeDraft, row: TableRow, hasReleaseDate: boolean): void {
@@ -238,7 +241,9 @@ function readStatus(run: Run, pledge: PledgeDraft, row: TableRow, hasReleaseDate
 }
 
 function readDuration(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableRow): void {
-  const { mode, periodDays } = setup.duration;
+  // An edited period is in months, whatever the column counts.
+  const mode = edited(run, row, "pledge.durationMonths") ? "MONTHS" : setup.duration.mode;
+  const { periodDays } = setup.duration;
   if (mode === "NONE" || mode === "SKIP") return;
   const raw = cell(run, row, "pledge.durationMonths");
   const ctx = { rowRef: pledge.rowRef, field: "durationMonths" };
@@ -294,7 +299,7 @@ function buildPledge(
     pledgeRef,
     customerRef,
     rowNumbers: rows.map((row) => row.rowNumber),
-    items: rows.map((row) => buildItem(run, row)),
+    items: rows.filter((row) => run.changes.exclusions?.get(row.rowNumber) !== "ITEM").map((row) => buildItem(run, row)),
   };
   pledge.data.customerRef = customerRef;
   pledge.data.pledgeRef = pledgeRef;
@@ -302,7 +307,7 @@ function buildPledge(
 
   readDate(run, setup, pledge, first, "pledgeDate");
   const hasReleaseDate = readDate(run, setup, pledge, first, "releaseDate");
-  pledge.raw.loanAmount = cell(run, first, "pledge.loanAmount");
+  pledge.raw.loanAmount = fileCell(run, first, "pledge.loanAmount");
   take(pledge, "loanAmount", normalizeNumber(cell(run, first, "pledge.loanAmount"), ctx("loanAmount")));
   take(pledge, "salePrice", normalizeNumber(cell(run, first, "pledge.salePrice"), ctx("salePrice")));
   take(pledge, "remark", normalizeText(cell(run, first, "pledge.remark"), ctx("remark")));
@@ -379,9 +384,10 @@ export function stagePledges(
   const byFileRef = new Map<string, number[]>();
   const usedRefs = new Set<string>();
   // Items that belong to no pledge. Never registered under a pledge number or in a group.
-  const unplaced: UnplacedDraft[] = [];
+  const unplaced: (Omit<UnplacedDraft, "candidates"> & { candidates: readonly number[] })[] = [];
   const unplacedRef = new Map<number, string>();
-  const leaveUnplaced = (row: TableRow, pledgeRef: string): void => {
+  const unplacedCandidates = new Map<number, readonly number[]>();
+  const leaveUnplaced = (row: TableRow, pledgeRef: string, candidates: readonly number[]): void => {
     const item = buildItem(run, row);
     item.issues.push({
       rowRef: item.rowRef,
@@ -389,12 +395,14 @@ export function stagePledges(
       kind: "error",
       message: `Pledge number ${pledgeRef} belongs to two customers. Choose which pledge this item belongs to.`,
     });
-    unplaced.push({ item, pledgeRef });
+    unplaced.push({ item, pledgeRef, candidates });
     unplacedRef.set(row.rowNumber, pledgeRef);
+    unplacedCandidates.set(row.rowNumber, candidates);
   };
 
   const fileRef = (row: TableRow): string | null => {
-    if (!setup.refUsable) return null;
+    // An edited pledge number counts even when the file's column is a 1, 2, 3 counter or missing.
+    if (!setup.refUsable && !edited(run, row, "pledge.pledgeRef")) return null;
     const text = cellText(cell(run, row, "pledge.pledgeRef"));
     return text === "" ? null : text;
   };
@@ -443,7 +451,18 @@ export function stagePledges(
     } else groupByFields = run.answers.groupItemRows;
   }
 
+  // The owner chose the pledge for an unplaced item: it joins that pledge if it is still one of the candidates.
+  const placed = (row: TableRow, candidates: readonly number[]): boolean => {
+    const wanted = run.changes.placements?.get(row.rowNumber);
+    const target = wanted === undefined ? undefined : groupOfRow.get(wanted);
+    if (target === undefined || !candidates.includes(target)) return false;
+    join(target, row);
+    return true;
+  };
+
   run.rows.forEach((row, i) => {
+    // An excluded row stages nothing. It stays in the table, so the row below it never joins the pledge above it.
+    if (run.changes.exclusions?.get(row.rowNumber) === "ROW") return;
     const ref = fileRef(row);
     if (layout === "ROW_PER_PLEDGE") {
       open(row, ref, null);
@@ -456,7 +475,8 @@ export function stagePledges(
     // A blank row directly under an unplaced item is another item of that same unplaced pledge.
     const aboveRef = prev === undefined ? undefined : unplacedRef.get(prev.rowNumber);
     if (continuation.has(row.rowNumber) && aboveRef !== undefined && (ref === null || ref === aboveRef)) {
-      leaveUnplaced(row, aboveRef);
+      const candidates = prev === undefined ? [] : (unplacedCandidates.get(prev.rowNumber) ?? []);
+      if (!placed(row, candidates)) leaveUnplaced(row, aboveRef, candidates);
       return;
     }
 
@@ -478,7 +498,7 @@ export function stagePledges(
       if (customer === undefined) {
         const owners = new Set(candidates.map((at) => groups[at]?.customer).filter((owner) => owner !== undefined));
         if (owners.size > 1 && !candidates.includes(above ?? -1)) {
-          leaveUnplaced(row, ref);
+          if (!placed(row, candidates)) leaveUnplaced(row, ref, candidates);
           return;
         }
       }
@@ -525,5 +545,15 @@ export function stagePledges(
     }
     return pledge;
   });
-  return { pledges, unplaced };
+  return {
+    pledges,
+    unplaced: unplaced.map(({ item, pledgeRef, candidates }) => ({
+      item,
+      pledgeRef,
+      candidates: candidates.flatMap((at) => {
+        const pledge = pledges[at];
+        return pledge ? [{ rowRef: pledge.rowRef, customerRef: pledge.customerRef }] : [];
+      }),
+    })),
+  };
 }

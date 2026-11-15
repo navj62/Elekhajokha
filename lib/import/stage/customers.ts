@@ -8,13 +8,13 @@
 // line of the same table.
 // A row with no usable name gets its own customer carrying an error.
 
-import { normalizeMobile, splitNameAndMobile } from "../normalize/mobile";
+import { nameWithoutMobiles, normalizeMobile, splitNameAndMobile } from "../normalize/mobile";
 import { cleanText, isEmptyCell, isIssue, toAsciiDigits } from "../normalize/result";
 import { normalizeText } from "../normalize/text";
 import type { TableRow } from "../parse";
 import { normalizeNameKey } from "../targetSchema";
 import type { ImportIssue } from "../types";
-import { type Draft, type Run, ask, cell, has, httpsOrDrop, newDraft, take } from "./run";
+import { type Draft, type Run, ask, cell, edited, fileCell, has, hasFor, httpsOrDrop, newDraft, take } from "./run";
 import type { StagedCustomer } from "./types";
 
 export const REGION_OPTIONS = [
@@ -97,7 +97,7 @@ function readRow(run: Run, row: TableRow): CustomerRow {
   const ctx = (field: string) => ({ rowRef, field });
 
   for (const field of CUSTOMER_FIELDS) {
-    if (has(run, `customer.${field}`)) draft.raw[field] = cell(run, row, `customer.${field}`);
+    if (has(run, `customer.${field}`)) draft.raw[field] = fileCell(run, row, `customer.${field}`);
   }
 
   // Name, and a mobile written next to it when the file has no mobile column.
@@ -107,7 +107,11 @@ function readRow(run: Run, row: TableRow): CustomerRow {
   if (name !== null && !has(run, "customer.mobile")) {
     const split = splitNameAndMobile(name, ctx("mobile"));
     if (isIssue(split)) {
-      draft.issues.push(split.kind === "error" ? { ...split, field: "name" } : split);
+      if (split.kind === "question" && edited(run, row, "customer.mobile")) {
+        // Two numbers next to the name and the owner chose one: the name is what is left without them.
+        name = nameWithoutMobiles(name) || name;
+        draft.data.name = name;
+      } else draft.issues.push(split.kind === "error" ? { ...split, field: "name" } : split);
     } else if (split.value.mobile !== null) {
       name = split.value.name;
       mobile = split.value.mobile;
@@ -115,7 +119,12 @@ function readRow(run: Run, row: TableRow): CustomerRow {
       draft.data.mobile = mobile;
     }
   }
-  if (has(run, "customer.mobile")) {
+  if (hasFor(run, row, "customer.mobile")) {
+    // An edited mobile replaces one that was written next to the name.
+    if (edited(run, row, "customer.mobile")) {
+      mobile = null;
+      delete draft.data.mobile;
+    }
     const result = normalizeMobile(cell(run, row, "customer.mobile"), ctx("mobile"));
     if (isIssue(result) && result.kind === "error") {
       // Mobile is optional: numbers that cannot be used are one question for the whole file.
@@ -138,8 +147,9 @@ function readRow(run: Run, row: TableRow): CustomerRow {
     }
   }
 
-  const hasAddress = has(run, "customer.address");
-  const hasRegion = has(run, "customer.region");
+  // Row-aware: an edited row uses its edit, every other row the file-wide answer.
+  const hasAddress = hasFor(run, row, "customer.address");
+  const hasRegion = hasFor(run, row, "customer.region");
   let address = hasAddress
     ? take(draft, "address", normalizeText(cell(run, row, "customer.address"), ctx("address")))
     : null;
@@ -161,7 +171,7 @@ function readRow(run: Run, row: TableRow): CustomerRow {
         kind: "REGION",
         field: "customer.region",
         message: "The file has no region (village or town) column. Where should each customer's region come from?",
-        options: hasAddress ? REGION_OPTIONS : REGION_OPTIONS.slice(0, 1),
+        options: has(run, "customer.address") ? REGION_OPTIONS : REGION_OPTIONS.slice(0, 1),
       });
     }
     if (region !== null) draft.data.region = region;
@@ -205,7 +215,7 @@ function readRow(run: Run, row: TableRow): CustomerRow {
     // pending, one value for all, or taken from the address says nothing the
     // address does not, so it never splits a name: different addresses are
     // the "same person?" line, whatever the region answer is.
-    regionKey: hasRegion ? looseKey(region) : "",
+    regionKey: has(run, "customer.region") ? looseKey(region) : "",
     addressKey: looseKey(address),
     mobile,
     badMobile,

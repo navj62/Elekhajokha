@@ -66,6 +66,17 @@ export function normalizeMobile(raw: unknown, ctx: NormCtx): NormResult<string |
 
 export type NameAndMobile = { name: string; mobile: string | null };
 
+/** The name left when every phone-looking run and the words around it ("mob.", "ph:") are taken out. */
+export function nameWithoutMobiles(raw: string): string {
+  let name = toAsciiDigits(cleanText(raw));
+  for (const run of name.match(PHONE_RUN) ?? []) name = name.replace(run, " ");
+  return name
+    .replace(/[()[\]:,;|]|\s[-–—]\s|^[-–—]\s|\s[-–—]$/g, " ")
+    .replace(/\b(?:mob|mobile|ph|phone|cell|no|मो|मोबाइल|फोन)\b\.?:?/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** A phone-looking run: optional +91/0091/0, then 10 digits that may be spaced or dashed. */
 const PHONE_RUN = /(?:\+?\s*91[\s-]*|0091[\s-]*|0[\s-]*)?[6-9](?:[\s-]?\d){9}/g;
 
@@ -88,13 +99,7 @@ export function splitNameAndMobile(raw: unknown, ctx: NormCtx): NormResult<NameA
     return questionIssue(ctx, "More than one mobile number next to this name. Which one should be used?", unique, unique[0]);
   }
 
-  let name = text;
-  for (const run of runs) name = name.replace(run, " ");
-  name = name
-    .replace(/[()[\]:,;|]|\s[-–—]\s|^[-–—]\s|\s[-–—]$/g, " ")
-    .replace(/\b(?:mob|mobile|ph|phone|cell|no|मो|मोबाइल|फोन)\b\.?:?/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const name = nameWithoutMobiles(text);
   if (!name) return errorIssue(ctx, "No name found next to the mobile number");
   return fixed({ name, mobile: unique[0] }, "Split the name and the mobile number");
 }

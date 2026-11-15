@@ -106,6 +106,7 @@ export function stageImport(input: StageInput): StageResult {
     cols: withoutEmptyColumns(resolveColumns(table.headers, mapping), rows),
     answers,
     context,
+    changes: input.rowChanges ?? {},
     now: input.now ?? new Date(),
     questions: new Map(),
     notices: new Map(),
@@ -135,7 +136,7 @@ export function stageImport(input: StageInput): StageResult {
   const continuation = continuationRows(run, effective);
   const staged = stageCustomers(
     run,
-    run.rows.filter((row) => !continuation.has(row.rowNumber)),
+    run.rows.filter((row) => !continuation.has(row.rowNumber) && run.changes.exclusions?.get(row.rowNumber) !== "ROW"),
     rowPledgeNumbers(run, effective),
   );
   const { pledges: pledgeDrafts, unplaced: unplacedDrafts } =
@@ -160,13 +161,14 @@ export function stageImport(input: StageInput): StageResult {
     ...(customer.notice === undefined ? {} : { notice: customer.notice }),
   }));
   const pledges = pledgeDrafts.map(toStagedPledge);
-  const unplacedItems: StagedUnplacedItem[] = unplacedDrafts.map(({ item, pledgeRef }) => ({
+  const unplacedItems: StagedUnplacedItem[] = unplacedDrafts.map(({ item, pledgeRef, candidates }) => ({
     rowRef: item.rowRef,
     rowNumber: item.rowNumber,
     pledgeRef,
     data: item.data,
     raw: item.raw,
     issues: item.issues,
+    candidates,
   }));
   const openQuestions = [...run.questions.values()];
   const notices = [...run.notices.values()].map((notice) => ({ ...notice, message: noticeMessage(notice) }));

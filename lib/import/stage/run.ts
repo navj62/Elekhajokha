@@ -9,7 +9,16 @@ import { type NormResult, isIssue } from "../normalize/result";
 import type { CellValue, TableRow } from "../parse";
 import type { ImportIssue } from "../types";
 import type { ColumnIndex } from "./columns";
-import type { DuplicatePersonRow, FileAnswers, FileQuestion, ItemSetupRow, Metal, Notice, StageContext } from "./types";
+import type {
+  DuplicatePersonRow,
+  FileAnswers,
+  FileQuestion,
+  ItemSetupRow,
+  Metal,
+  Notice,
+  RowChanges,
+  StageContext,
+} from "./types";
 
 export type Run = {
   headers: readonly string[];
@@ -17,6 +26,8 @@ export type Run = {
   cols: ColumnIndex;
   answers: FileAnswers;
   context: StageContext;
+  /** The owner's row edits, row answers, exclusions and placements. */
+  changes: RowChanges;
   now: Date;
   questions: Map<string, FileQuestion>;
   notices: Map<string, Notice>;
@@ -36,9 +47,32 @@ export function has(run: Run, key: FieldKey): boolean {
   return run.cols[key] !== undefined;
 }
 
-export function cell(run: Run, row: TableRow, key: FieldKey): CellValue {
+/** The owner edited this field on this row. */
+export function edited(run: Run, row: TableRow, key: FieldKey): boolean {
+  const edits = run.changes.overrides?.get(row.rowNumber);
+  return edits !== undefined && key in edits;
+}
+
+/** The field has a value source on this row: a mapped column, or the owner's edit. */
+export function hasFor(run: Run, row: TableRow, key: FieldKey): boolean {
+  return has(run, key) || edited(run, row, key);
+}
+
+/** The value as the file has it, ignoring any edit. */
+export function fileCell(run: Run, row: TableRow, key: FieldKey): CellValue {
   const at = run.cols[key];
   return at === undefined ? null : (row.cells[at] ?? null);
+}
+
+/** The value to stage: the owner's edit when there is one, else the file's. */
+export function cell(run: Run, row: TableRow, key: FieldKey): CellValue {
+  if (edited(run, row, key)) return run.changes.overrides?.get(row.rowNumber)?.[key] ?? null;
+  return fileCell(run, row, key);
+}
+
+/** The owner's answer to a question on this row and field, if any. */
+export function rowAnswer(run: Run, row: TableRow, key: FieldKey): string | undefined {
+  return run.changes.rowAnswers?.get(row.rowNumber)?.[key];
 }
 
 export function header(run: Run, key: FieldKey): string {
@@ -46,8 +80,13 @@ export function header(run: Run, key: FieldKey): string {
   return at === undefined ? "" : (run.headers[at] ?? "");
 }
 
+/**
+ * A column as the file has it. File-wide facts (date order, rate unit, the
+ * 1, 2, 3 counter) are read from the file only, so one edit never changes how
+ * every other row is read.
+ */
 export function column(run: Run, key: FieldKey): CellValue[] {
-  return run.rows.map((row) => cell(run, row, key));
+  return run.rows.map((row) => fileCell(run, row, key));
 }
 
 /** Records a file-wide question once; later calls only add to its row count. */

@@ -30,6 +30,14 @@ const SYNONYMS: Record<string, string[]> = {
   pendant: ["pendant", "pendants", "पेंडेंट", "लॉकेट", "locket"],
 };
 
+/**
+ * A word that is not a catalogue type but is normally sold as one (owner
+ * rule: tops / टॉप्स are earrings). Only ever a suggestion in the Item setup
+ * table, which the owner confirms; never a match. Keys and values are
+ * SYNONYMS keys.
+ */
+const SUGGESTED_AS: Record<string, string> = { tops: "earrings" };
+
 /** Words that say "a pair". Ignored for matching only; they never change the quantity. */
 const PAIR_WORDS = ["जोड़ी", "जोड़ा", "jodi", "jodee", "joda", "pair", "pairs"];
 
@@ -125,8 +133,8 @@ export function matchCatalogue(
 
 /**
  * A type to pre-select in the Item setup table: when exactly one catalogue
- * type is named by a word of the text ("लेडीज अंगूठी" -> Ring). Only a
- * suggestion: the owner confirms it.
+ * type is named by a word of the text ("लेडीज अंगूठी" -> Ring), or hinted by
+ * one ("Tops" -> Earrings). Only a suggestion: the owner confirms it.
  */
 export function suggestType(
   text: string,
@@ -134,6 +142,10 @@ export function suggestType(
   metal: Metal | null = null,
 ): string | null {
   const words = new Set(typeWords(text));
+  for (const word of [...words]) {
+    const hint = SUGGESTED_AS[word];
+    if (hint !== undefined) words.add(hint);
+  }
   const byKey = new Map<string, string[]>();
   for (const type of catalogue) {
     const key = typeKey(type.label);

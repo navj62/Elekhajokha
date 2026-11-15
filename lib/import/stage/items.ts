@@ -15,8 +15,8 @@ import { PLAUSIBLE_GOLD_ITEM_MAX_GRAMS } from "../targetSchema";
 import type { ImportIssue } from "../types";
 import { cleanItemText, findLabel, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey } from "./itemType";
 import { detectMetal } from "./metal";
-import { type Draft, type Run, ask, cell, has, header, newDraft, note, take } from "./run";
-import type { ItemSetupRow, Metal } from "./types";
+import { type Draft, type Run, ask, cell, edited, fileCell, has, hasFor, header, newDraft, note, rowAnswer, take } from "./run";
+import { type ItemSetupRow, type Metal, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "./types";
 
 export type ItemDraft = Draft & { rowRef: string; rowNumber: number };
 
@@ -184,11 +184,13 @@ function readWeight(run: Run, item: ItemDraft, field: "grossWeight" | "netWeight
 
 function readWeights(run: Run, item: ItemDraft, row: TableRow): void {
   const fields = ["grossWeight", "netWeight"] as const;
-  const mapped = fields.filter((field) => has(run, `item.${field}`));
+  const mapped = fields.filter((field) => hasFor(run, row, `item.${field}`));
   for (const field of mapped) {
     const key = `item.${field}` as const;
-    item.raw[field] = cell(run, row, key);
-    readWeight(run, item, field, cell(run, row, key), detectWeightUnitFromHeader(header(run, key)) ?? "g");
+    if (has(run, key)) item.raw[field] = fileCell(run, row, key);
+    // An edited weight is in grams, whatever unit the column's header names.
+    const unit = edited(run, row, key) ? "g" : (detectWeightUnitFromHeader(header(run, key)) ?? "g");
+    readWeight(run, item, field, cell(run, row, key), unit);
   }
   const [only] = mapped;
   if (mapped.length !== 1 || !only) return;
@@ -213,9 +215,12 @@ function readWeights(run: Run, item: ItemDraft, row: TableRow): void {
 }
 
 function readPurity(run: Run, item: ItemDraft, row: TableRow, type: { label: string | null }, metal: Metal | null): void {
-  if (has(run, "item.purity")) {
-    item.raw.purity = cell(run, row, "item.purity");
-    take(item, "purity", normalizePurity(cell(run, row, "item.purity"), { rowRef: item.rowRef, field: "purity" }));
+  if (hasFor(run, row, "item.purity")) {
+    if (has(run, "item.purity")) item.raw.purity = fileCell(run, row, "item.purity");
+    // The owner's answer to "karat, fineness or percent?" on this row.
+    const said = rowAnswer(run, row, "item.purity");
+    const mode = PURITY_ANSWERS.find((answer) => answer === said);
+    take(item, "purity", normalizePurity(cell(run, row, "item.purity"), { rowRef: item.rowRef, field: "purity" }, mode));
     return;
   }
   const answer = run.answers.purity;
@@ -256,10 +261,10 @@ export function buildItem(run: Run, row: TableRow): ItemDraft {
   const item: ItemDraft = { ...newDraft(), rowRef: `item:${row.rowNumber}`, rowNumber: row.rowNumber };
 
   // If only one of itemType / itemName is mapped, that column feeds both.
-  const typeSource = has(run, "item.itemType") ? "item.itemType" : "item.itemName";
-  const nameSource = has(run, "item.itemName") ? "item.itemName" : "item.itemType";
-  item.raw.itemType = cell(run, row, typeSource);
-  if (nameSource !== typeSource) item.raw.itemName = cell(run, row, nameSource);
+  const typeSource = hasFor(run, row, "item.itemType") ? "item.itemType" : "item.itemName";
+  const nameSource = hasFor(run, row, "item.itemName") ? "item.itemName" : "item.itemType";
+  item.raw.itemType = fileCell(run, row, typeSource);
+  if (nameSource !== typeSource) item.raw.itemName = fileCell(run, row, nameSource);
 
   const typeText = normalizeText(cell(run, row, typeSource), { rowRef: item.rowRef, field: "itemType" });
   let text = "";
@@ -290,7 +295,8 @@ export function buildItem(run: Run, row: TableRow): ItemDraft {
     item.data.quantity = typeof quantity === "number" ? quantity : toAsciiDigits(cleanText(String(quantity)));
   }
 
-  if (metal === "GOLD" && Number(item.data.grossWeight) > PLAUSIBLE_GOLD_ITEM_MAX_GRAMS) {
+  const confirmedGrams = rowAnswer(run, row, "item.grossWeight") === ROW_ANSWER_GRAMS;
+  if (metal === "GOLD" && !confirmedGrams && Number(item.data.grossWeight) > PLAUSIBLE_GOLD_ITEM_MAX_GRAMS) {
     const heavy: ImportIssue = questionIssue(
       { rowRef: item.rowRef, field: "grossWeight" },
       `This gold item weighs more than ${PLAUSIBLE_GOLD_ITEM_MAX_GRAMS} g. Is the weight in grams?`,
