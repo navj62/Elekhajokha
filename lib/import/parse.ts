@@ -26,14 +26,15 @@ import { Readable } from "node:stream";
 import { inflateRawSync } from "node:zlib";
 
 export const IMPORT_LIMITS = {
-  maxBytes: 5 * 1024 * 1024,
+  /** 4 MB: Vercel rejects request bodies over 4.5 MB. */
+  maxBytes: 4 * 1024 * 1024,
   maxDataRows: 2000,
   /** Physical rows, header and junk included: 2,000 data rows plus room for titles and totals. */
   maxPhysicalRows: 2200,
   maxSheets: 20,
   maxColumns: 60,
   maxCells: 150_000,
-  /** A real 5 MB spreadsheet expands to a few tens of MB at most. */
+  /** A real 4 MB spreadsheet expands to a few tens of MB at most. */
   maxZipEntries: 300,
   maxUncompressedBytes: 100 * 1024 * 1024,
 } as const;
@@ -55,7 +56,7 @@ export type ParseErrorCode =
 
 const MESSAGES: Record<ParseErrorCode, string> = {
   EMPTY_FILE: "The file is empty.",
-  FILE_TOO_LARGE: "The file is larger than 5 MB.",
+  FILE_TOO_LARGE: "The file is larger than 4 MB.",
   UNSUPPORTED_TYPE: "Only .xlsx and .csv files can be imported.",
   TYPE_MISMATCH: "The file contents do not match its extension.",
   UNSUPPORTED_ENCODING: "This CSV is not UTF-8. Save it again as 'CSV UTF-8' and upload it.",
@@ -148,7 +149,7 @@ type ZipEntry = {
 /**
  * Lists the zip's central directory without inflating anything. Rejects too
  * many entries and a declared total size that is unreasonable. ZIP64 is
- * refused: a 5 MB spreadsheet never needs it.
+ * refused: a 4 MB spreadsheet never needs it.
  */
 function listZipEntries(buffer: Buffer): ZipEntry[] {
   const minEocd = 22;
