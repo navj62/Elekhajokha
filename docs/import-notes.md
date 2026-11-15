@@ -42,6 +42,25 @@ Owner-confirmed rules are in `docs/import-feature.md` §3, §7, §8. Decisions m
 - **Synonym list** lives in `lib/import/stage/itemType.ts`; hasli, kada, tops and mangalsutra are merged across scripts but not mapped to a default catalogue type (they are asked, once, in the Item setup table).
 - `StageResult` is client-safe; Phase 4 loads `itemTypes` (defaults + the shop's own) and `existingCustomers` (not deleted) and persists the output as `ImportRow`s.
 
+### Blocking: `getImportBlockers` (Phases 4-6 must use it)
+
+`getImportBlockers(result)` in `lib/import/stage/blockers.ts` returns `{ blocked, errors, checks, openSteps, unplacedItems }`. It is the only definition of "the import cannot continue": **Phases 4, 5 and 6 must call it and must not re-derive it** from `counts` or from issue kinds. Blocking are: `error` issues, `check` issues ("Needs your check"), open file-wide questions, open review-table lines and row questions (together `openSteps`), and unplaced items. Anything new that must block is added in that one function.
+
+**Issues are only valid straight after a fresh `stageImport` run.** Never store issues (or the blocker numbers) and read them later; after any answer, edit or exclusion, re-run `stageImport` and read the new result. A stored `check` would outlive the line it belongs to (the issue schema accepts `check`, so nothing would reject it).
+
+## Known edge cases (Phase 3, accepted)
+
+Found in the verification reviews; none changes a confirmed number. Phase 4/5 should not be surprised by them.
+
+- **A mobile conflict gets no check on an address line.** When both addresses and mobiles differ within a name, only address conflicts are looked for (`splitName`). Ramesh on A-101 with 9876543210, Ramesh on A-101 with 9876543211 (same address) and Ramesh on A-102 at another address: the line is open (so the import is blocked) but A-101 carries no "Needs your check".
+- **Conflicts inside one town are marked only after the town line is answered.** Ramesh in Khargone on A-101 at two addresses, plus Ramesh in Sanawad on A-105: no check on A-101 until the town line is answered; then the address line and its check appear as a second round.
+- **A blank town is asked although both answers give the same result.** Ramesh in Khargone and Ramesh with no town on A-101: while open there are two customers, a "region is required" error and a check; "Same person" and "Different people" both end with one customer and no error (a blank value never forms its own customer).
+- **The check can hide a pledge-number length error.** The check sits on field `pledgeRef`, and validation skips a field that already has an issue. A 122-character pledge number shared across two towns shows only the check; "At most 100 characters" appears after "Same person".
+- **An unplaced row's date and amount are not kept in `raw`.** `raw` of an unplaced item holds only the item fields, so a preview cannot show the date and amount that would help the owner place it.
+- **One answer per name (three-town limitation).** A name written in three towns is one line with one answer: "Same person" merges all three. Merging only two of them needs a manual edit after import staging (Phase 5), not a second answer.
+- **The check sits on the pledge only,** not on the customer rows or the item rows. A preview that filters customers or items by "needs check" misses it; look at the pledge.
+- **`counts.needsCheck` counts checks, i.e. pledges, not rows or people.** Two rows in two towns on A-101 count as 1, and so does a three-town line. A summary like "N rows need your check" built from it under-counts.
+
 ## Found, not fixed
 
 - `app/api/customers/[customerId]/pledges/route.ts` accepts any `pledgeDate` string (already listed in CLAUDE.md "Known gaps"). The import validates dates itself (`targetSchema.ts`: real calendar date, 1990-01-01 to tomorrow).

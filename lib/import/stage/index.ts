@@ -6,3 +6,4 @@ export { detectMetal } from "./metal";
 export { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./duration";
 export { deriveStatus, readStatusWord } from "./status";
 export { existingCustomerSubject, lastAddressPart, samePersonAddressSubject, samePersonRegionSubject } from "./customers";
+export { getImportBlockers, type ImportBlockers } from "./blockers";
