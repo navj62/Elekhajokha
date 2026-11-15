@@ -719,3 +719,37 @@ describe("an item whose pledge number belongs to two customers is an unplaced it
     expect(r.counts.unplacedItems).toBe(0);
   });
 });
+
+describe("an open line's provisional pledge shows no 'different values' errors; its check covers them", () => {
+  const t = table(FULL_HEADERS, [
+    fullRow({ Date: "2026-04-03", Amount: "5000" }),
+    fullRow({ Town: "Sanawad", Item: "Chain", Date: "2026-05-01", Amount: "9000" }),
+  ]);
+  const messages = (r: ReturnType<typeof stage>) => r.pledges.flatMap((p) => p.issues.map((i) => `${i.kind}:${i.field}`));
+
+  it("open: only the check, no contradiction errors", () => {
+    const r = stage(t, perItem);
+    expect(messages(r)).toEqual(["check:pledgeRef"]);
+    expect(r.counts).toMatchObject({ errors: 0, needsCheck: 1 });
+  });
+
+  it("'Same person': the errors appear because the values really differ", () => {
+    const r = stage(t, perItem, { samePerson: { [samePersonRegionSubject(2)]: true } });
+    expect(messages(r)).toEqual(["error:pledgeDate", "error:loanAmount"]);
+    expect(r.counts).toMatchObject({ errors: 2, needsCheck: 0 });
+  });
+
+  it("'Different people': two pledges, the number error only, no contradiction", () => {
+    const r = stage(t, perItem, { samePerson: { [samePersonRegionSubject(2)]: false } });
+    expect(r.pledges.map((p) => p.rowNumbers)).toEqual([[2], [3]]);
+    expect(messages(r)).toEqual(["error:pledgeRef"]);
+  });
+
+  it("an address/mobile check covers the same contradiction too", () => {
+    const r = stage(
+      table(FULL_HEADERS, [fullRow(), fullRow({ Address: "Station Road", Item: "Chain", Date: "2026-05-01", Amount: "9000" })]),
+      perItem,
+    );
+    expect(messages(r)).toEqual(["check:pledgeRef"]);
+  });
+});

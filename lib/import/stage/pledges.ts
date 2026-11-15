@@ -278,7 +278,15 @@ function readDuration(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: Ta
   pledge.data.durationMonths = daysToMonths(days);
 }
 
-function buildPledge(run: Run, setup: PledgeSetup, rows: readonly TableRow[], pledgeRef: string, customerRef: string): PledgeDraft {
+function buildPledge(
+  run: Run,
+  setup: PledgeSetup,
+  rows: readonly TableRow[],
+  pledgeRef: string,
+  customerRef: string,
+  /** The rows are held together only provisionally (an open "same person?" line): its check covers any contradiction. */
+  provisional: boolean,
+): PledgeDraft {
   const first = rows[0] as TableRow;
   const pledge: PledgeDraft = {
     ...newDraft(),
@@ -305,8 +313,9 @@ function buildPledge(run: Run, setup: PledgeSetup, rows: readonly TableRow[], pl
   const photo = httpsOrDrop(run, cell(run, first, "pledge.itemPhoto"), first.rowNumber);
   if (photo !== undefined) pledge.data.itemPhoto = photo;
 
-  // Later rows of the same pledge must not contradict the first.
-  for (const field of ["pledgeDate", "loanAmount"] as const) {
+  // Later rows of the same pledge must not contradict the first. Not while the rows are only provisionally
+  // together: whether they are one pledge is the owner's answer, and the "Needs your check" issue says so.
+  for (const field of provisional ? [] : (["pledgeDate", "loanAmount"] as const)) {
     const base = comparable(run, setup, first, field);
     const differs = rows.some((row) => {
       const value = comparable(run, setup, row, field);
@@ -498,10 +507,10 @@ export function stagePledges(
 
   const pledges = groups.map((group) => {
     const first = group.rows.find((row) => customerByRow.has(row.rowNumber)) ?? (group.rows[0] as TableRow);
-    const pledge = buildPledge(run, setup, group.rows, group.ref, customerByRow.get(first.rowNumber) ?? "");
     const check = lines.checks.find(
       (c) => c.number === group.fileRef && group.rows.some((row) => c.rows.has(row.rowNumber)),
     );
+    const pledge = buildPledge(run, setup, group.rows, group.ref, customerByRow.get(first.rowNumber) ?? "", check !== undefined);
     if (check) {
       const what = check.differs === "region" ? "town" : check.differs;
       pledge.issues.push({
