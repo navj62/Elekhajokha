@@ -69,6 +69,12 @@ Read this whole file and `CLAUDE.md` before starting any phase. Work on **one ph
 | Excluding | An exclusion is a set of sheet rows. Excluding a customer excludes their rows and their pledges' rows. Excluding a pledge that is the customer's only row drops the customer too. Excluding one item of a pledge with several items drops only that item. |
 | Mapping change | When a confirmed mapping is replaced by a different one, row edits, exclusions, placements and row answers are kept. Every file-wide answer about a column's values is cleared and asked again: rate unit, date order, single weight column, duration unit, weight-unit words, tola, status words, invalid mobiles. |
 | Item hint: tops | tops / टॉप्स is pre-selected as **Earrings** in the Item setup table; the owner confirms it. It is a suggestion, never a match. |
+| Imported RELEASED / SOLD pledges | An imported `RELEASED` pledge stores status `RELEASED` and its release date only. Interest settled, amount received and the other release figures stay empty, and no `RELEASED` audit row is written. A `SOLD` pledge stores its sale price as given (no inventory item is created). `OVERDUE` is never imported. |
+| Commit limit | No separate daily limit on commits (the upload limit already bounds them). Only one import per shop can be committing at a time. |
+| Staged data after commit | When the commit finishes, the parsed sheet, staged rows, row changes and file answers are deleted in the same transaction. The import record keeps its counts; undo works from `ImportedRecord`. |
+| Undo | Undo deletes everything the import **created**: customers it created (never linked existing customers), pledges with their items, their `IMPORTED` audit rows, and item types it created if no other pledge uses them. Allowed on a `COMMITTED` import and on a `FAILED` one (removing what was created so far). Allowed only if nothing has been done by the owner since the commit to any of those pledges or created customers: no transaction, no cash entry, no audit other than `IMPORTED`, no inventory item, no release, no sale, and no pledge or customer value that differs from what the import wrote. A created customer who now has a pledge not from this import also blocks undo. Otherwise undo is refused with the reason. Automatic updates never block undo (the risk job's `last*` columns, alerts, snapshots); `updatedAt` is not used. Imported pledges the owner already deleted by hand are skipped. The import record stays, with status `UNDONE`, as history. |
+| Undo baseline | Each `ImportedRecord` of a created customer or pledge stores a `fingerprint`: a SHA-256 of the values the import wrote. Undo recomputes it from the live row; pledges are also compared with their `IMPORTED` audit snapshot. No personal data is duplicated. |
+| Deleting an imported pledge | A pledge whose only audit rows are `IMPORTED` can be deleted from the app like a freshly created pledge (its `IMPORTED` audit rows are deleted with it). Any other audit row still blocks deletion as today, and so do the `RELEASED` / `SOLD` status blocks. |
 
 ---
 
@@ -97,7 +103,7 @@ All new; existing tables are not altered except one additive enum value.
 
 - `Import`: id, userId (→ `User.id`, the internal id, not the Clerk id; `onDelete: Cascade`), fileName, fileSize, sheetName, status (`UPLOADED`, `MAPPED`, `IN_REVIEW`, `COMMITTING`, `COMMITTED`, `FAILED`, `UNDONE`), mapping (Json), fileAnswers (Json), counts, error, timestamps. Index on (userId, status).
 - `ImportRow`: id, importId, rowNumber, kind (`CUSTOMER`/`PLEDGE`/`ITEM`), ref keys (`customerRef`, `pledgeRef`), data (Json, normalized), raw (Json), issues (Json array of `ImportIssue`), excluded (bool), timestamps. Index on (importId, kind).
-- `ImportedRecord`: id, importId, importRowId, entityType (`CUSTOMER`/`PLEDGE`/`ITEM_TYPE`), entityId, action (`CREATED`/`LINKED`), createdAt. **Unique on (importId, importRowId, entityType)** — this makes commit idempotent and resumable.
+- `ImportedRecord`: id, importId, importRowId, entityType (`CUSTOMER`/`PLEDGE`/`ITEM_TYPE`), entityId, action (`CREATED`/`LINKED`), fingerprint (nullable, Phase 6: hash of the values written, for undo), createdAt. **Unique on (importId, importRowId, entityType)** — this makes commit idempotent and resumable.
 - `AuditAction` enum: add `IMPORTED`.
 - Uploaded files are never stored. The parsed sheet and staged rows contain personal data: deleted 7 days after the last activity on an import that was never committed (section 3; cleanup job in Phase 7).
 
@@ -184,14 +190,14 @@ Each file-wide or per-column question is asked **once**, never once per row. Ite
 
 Vercel functions here get at most 60 seconds, so commit runs as **several requests driven by the browser**:
 
-1. **Start:** re-validate everything on the server; switch status `IN_REVIEW → COMMITTING` with a compare-and-set (`updateMany` where status is `IN_REVIEW`, check count = 1). Only one `COMMITTING` import per shop: check inside a transaction that locks the `User` row (`SELECT … FOR UPDATE`).
+1. **Start:** re-stage with fresh shop data (customers and item types may have changed) and re-validate everything on the server; refuse with the blockers if any; switch status `IN_REVIEW → COMMITTING` with a compare-and-set (`updateMany` where status is `IN_REVIEW`, check count = 1). Only one `COMMITTING` import per shop: check inside a transaction that locks the `User` row (`SELECT … FOR UPDATE`).
 2. **Each chunk** (start with ~50 pledges, tune by measurement) in one transaction:
    - create approved new item types (once), create or link customers, create pledges with items, one `PledgeAudit` `IMPORTED` row per pledge, and `ImportedRecord` rows;
    - skip rows that already have `ImportedRecord` (resume and double-click safe);
    - computed fields exactly as the existing pledge route sets them (`metalContent`, Decimal sums for `netWeightOfGold/Silver`, `calculationVersion` from `CALCULATION_VERSION`); leave unset what the route leaves unset;
-   - backdate `createdAt` (section 3); **no `CashEntry`**.
-3. **Finish:** status `COMMITTED`, counts saved. On error: `FAILED` with a safe message; **Resume** continues from the next unrecorded row.
-4. **Undo:** remove everything with `ImportedRecord.action = CREATED` for this import, only if none of those pledges has later transactions, cash entries, audits other than `IMPORTED`, or edits. `PledgeAudit` is `onDelete: Restrict` on purpose, so **ask me how undo should treat `IMPORTED` audit rows before building it.**
+   - backdate `createdAt` (section 3); **no `CashEntry`, no `Transaction`**.
+3. **Finish:** status `COMMITTED`, counts and `committedAt` saved, staged data deleted (section 3). While `COMMITTING`, every staging change is refused. On error: `FAILED` with a safe message; **Resume** continues from the next unrecorded row.
+4. **Undo** (section 3): one transaction. Refused with the reasons when an owner action happened since the commit; otherwise deletes the `IMPORTED` audit rows, the created pledges (items cascade), the created customers and the created item types no other pledge uses. Allowed on `COMMITTED` and `FAILED`. Status becomes `UNDONE`.
 5. **Summary:** customers created/linked, pledges and items created, item types created, rows excluded.
 
 ---
@@ -242,7 +248,7 @@ Vercel functions here get at most 60 seconds, so commit runs as **several reques
 **Access**
 - Clerk auth, server-side subscription check, feature flag and tenant scoping on every import route (`proxy.ts` only checks sign-in).
 - Never trust an id alone: every lookup is scoped, e.g. `where: { id, userId }`.
-- Rate limits per shop per day, counted from `Import` rows: 10 uploads, 5 AI mapping calls (section 3). Commit limit: ask me in Phase 6.
+- Rate limits per shop per day, counted from `Import` rows: 10 uploads, 5 AI mapping calls (section 3). No separate commit limit (section 3).
 
 **AI**
 - Only masked samples are sent; Aadhaar never. Output validated and confirmed by the user; it can never trigger actions. Works without AI.
@@ -260,8 +266,8 @@ Vercel functions here get at most 60 seconds, so commit runs as **several reques
 
 ## 15. Open questions to ask me when you reach them
 
-- Settled (section 3): retention is 7 days after the last activity; limits are 10 uploads and 5 AI mapping calls per shop per day. Still open for Phase 6: a commit rate limit.
+- Settled (section 3): retention is 7 days after the last activity; limits are 10 uploads and 5 AI mapping calls per shop per day. Settled in Phase 6: no separate commit limit.
 - Which subscription plans get the feature.
-- How undo treats `IMPORTED` audit rows.
-- Settled: rows with a release date import as RELEASED. Still open for Phase 6: what an imported released pledge stores (interest settled, amount received, release audit).
+- Settled (section 3): undo deletes the `IMPORTED` audit rows of the pledges it removes; a pledge with only `IMPORTED` audits can be deleted from the app.
+- Settled: rows with a release date import as RELEASED. Settled (section 3): an imported released pledge stores its status and release date only.
 - Anything else not settled in section 3.
