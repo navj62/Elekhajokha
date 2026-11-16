@@ -5,12 +5,16 @@
 import { FIELD_KEYS, type FieldKey } from "../../../lib/import/ai/fields";
 import type { ColumnMapping, FieldMapping } from "../../../lib/import/ai/mappingSchema";
 import * as answers from "../../../app/api/import/[importId]/answers/route";
+import * as commitChunk from "../../../app/api/import/[importId]/commit/chunk/route";
+import * as commitResume from "../../../app/api/import/[importId]/commit/resume/route";
+import * as commitStart from "../../../app/api/import/[importId]/commit/route";
 import * as mapping from "../../../app/api/import/[importId]/mapping/route";
 import * as one from "../../../app/api/import/[importId]/route";
 import * as rowAnswer from "../../../app/api/import/[importId]/rows/answer/route";
 import * as rowExclude from "../../../app/api/import/[importId]/rows/exclude/route";
 import * as rowPlace from "../../../app/api/import/[importId]/rows/place/route";
 import * as rows from "../../../app/api/import/[importId]/rows/route";
+import * as undo from "../../../app/api/import/[importId]/undo/route";
 import * as upload from "../../../app/api/import/route";
 
 export type Reply = { status: number; body: Record<string, unknown> };
@@ -92,6 +96,10 @@ export const api = {
   exclude: async (id: string, body: unknown) => reply(await rowExclude.POST(json("POST", body), ctx(id))),
   rowAnswer: async (id: string, body: unknown) => reply(await rowAnswer.POST(json("POST", body), ctx(id))),
   place: async (id: string, body: unknown) => reply(await rowPlace.POST(json("POST", body), ctx(id))),
+  commit: async (id: string) => reply(await commitStart.POST(new Request("http://test/x", { method: "POST" }), ctx(id))),
+  chunk: async (id: string) => reply(await commitChunk.POST(new Request("http://test/x", { method: "POST" }), ctx(id))),
+  resume: async (id: string) => reply(await commitResume.POST(new Request("http://test/x", { method: "POST" }), ctx(id))),
+  undo: async (id: string) => reply(await undo.POST(new Request("http://test/x", { method: "POST" }), ctx(id))),
 };
 
 /** Every route that takes an import id, with a body that is valid for it. */
@@ -99,6 +107,22 @@ export const ROUTES_WITH_ID: [string, (id: string) => Promise<Reply>][] = [
   ["GET read", (id) => api.read(id, "?kind=CUSTOMER")],
   ["GET read excluded rows", (id) => api.read(id, "?kind=EXCLUDED")],
   ["POST mapping (propose)", (id) => api.propose(id)],
+  ["PUT mapping (confirm)", (id) => api.confirm(id, "ROW_PER_PLEDGE")],
+  ["PATCH answers", (id) => api.answers(id, { invalidMobiles: true })],
+  ["PATCH rows (edit)", (id) => api.edit(id, { rowRef: "customer:2", field: "customer.name", value: "Someone Else" })],
+  ["POST rows/exclude", (id) => api.exclude(id, { action: "exclude", rowRef: "pledge:2" })],
+  ["POST rows/exclude (include)", (id) => api.exclude(id, { action: "include", rowNumbers: [2] })],
+  ["POST rows/answer", (id) => api.rowAnswer(id, { rowRef: "item:2", field: "item.grossWeight", choice: "GRAMS" })],
+  ["POST rows/place", (id) => api.place(id, { rowRef: "item:5", pledgeRowRef: "pledge:2" })],
+  ["POST commit (start)", (id) => api.commit(id)],
+  ["POST commit/chunk", (id) => api.chunk(id)],
+  ["POST commit/resume", (id) => api.resume(id)],
+  ["POST undo", (id) => api.undo(id)],
+  ["DELETE discard", (id) => api.discard(id)],
+];
+
+/** The routes that change a staged import: all refused once a commit has started. */
+export const STAGING_MUTATIONS: [string, (id: string) => Promise<Reply>][] = [
   ["PUT mapping (confirm)", (id) => api.confirm(id, "ROW_PER_PLEDGE")],
   ["PATCH answers", (id) => api.answers(id, { invalidMobiles: true })],
   ["PATCH rows (edit)", (id) => api.edit(id, { rowRef: "customer:2", field: "customer.name", value: "Someone Else" })],
