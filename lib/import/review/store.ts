@@ -39,8 +39,8 @@ export const OPEN_STATUSES: ImportStatusName[] = ["UPLOADED", "MAPPED", "IN_REVI
 /** Rows per insert statement (a 2,000-row sheet stages about 5,500 rows, about 2 MB of JSON). */
 const ROW_CHUNK = 6000;
 
-/** Serializes the daily-limit checks of one shop. */
-async function lockUser(tx: Tx, userId: string): Promise<void> {
+/** Serializes the daily-limit checks of one shop, and the start of a commit. */
+export async function lockUser(tx: Tx, userId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR UPDATE`;
 }
 
@@ -257,72 +257,87 @@ export type StageSave = {
  * Returns the new revision.
  */
 export async function saveStage(userId: string, importId: string, save: StageSave, now = new Date()): Promise<number> {
-  return prisma.$transaction(async (tx) => {
-    const claimed = await tx.import.updateMany({
-      where: { id: importId, userId, revision: save.revision, status: { in: OPEN_STATUSES } },
-      data: {
-        revision: { increment: 1 },
-        status: "IN_REVIEW",
-        staged: json(save.staged),
-        lastActivityAt: now,
-        ...(save.answers === undefined ? {} : { fileAnswers: json(save.answers) }),
-        ...(save.mapping === undefined
-          ? {}
-          : { mapping: json(save.mapping.value), mappingSource: save.mapping.source, mappingConfirmedAt: now }),
-      },
-    });
-    if (claimed.count !== 1) throw conflict("CONFLICT");
+  return prisma.$transaction((tx) => writeStage(tx, userId, importId, save, { from: OPEN_STATUSES, to: "IN_REVIEW" }, now), STAGE_TX);
+}
 
-    if (save.ops) {
-      const gone = [...save.ops.remove, ...save.ops.put.map(({ rowNumber, kind, field }) => ({ rowNumber, kind, field }))];
-      if (gone.length > 0) {
-        await tx.importRowChange.deleteMany({
-          where: {
-            importId,
-            OR: gone.map(({ rowNumber, kind, field }) => ({ rowNumber, kind, ...(field === undefined ? {} : { field }) })),
-          },
-        });
-      }
-      if (save.ops.put.length > 0) {
-        await tx.importRowChange.createMany({
-          data: save.ops.put.map((change) => ({
-            importId,
-            rowNumber: change.rowNumber,
-            kind: change.kind,
-            field: change.field,
-            value: change.value === null || change.value === undefined ? Prisma.JsonNull : json(change.value),
-          })),
-        });
-      }
+/**
+ * The body of saveStage, inside a transaction the caller owns. `status.from`
+ * are the statuses the import may be in; `status.to` is the one it gets. The
+ * start of a commit uses it to re-stage and switch IN_REVIEW → COMMITTING in
+ * one step (lib/import/commit/store.ts).
+ */
+export async function writeStage(
+  tx: Tx,
+  userId: string,
+  importId: string,
+  save: StageSave,
+  status: { from: ImportStatusName[]; to: ImportStatusName },
+  now: Date,
+): Promise<number> {
+  const claimed = await tx.import.updateMany({
+    where: { id: importId, userId, revision: save.revision, status: { in: status.from } },
+    data: {
+      revision: { increment: 1 },
+      status: status.to,
+      staged: json(save.staged),
+      lastActivityAt: now,
+      ...(save.answers === undefined ? {} : { fileAnswers: json(save.answers) }),
+      ...(save.mapping === undefined
+        ? {}
+        : { mapping: json(save.mapping.value), mappingSource: save.mapping.source, mappingConfirmedAt: now }),
+    },
+  });
+  if (claimed.count !== 1) throw conflict("CONFLICT");
+
+  if (save.ops) {
+    const gone = [...save.ops.remove, ...save.ops.put.map(({ rowNumber, kind, field }) => ({ rowNumber, kind, field }))];
+    if (gone.length > 0) {
+      await tx.importRowChange.deleteMany({
+        where: {
+          importId,
+          OR: gone.map(({ rowNumber, kind, field }) => ({ rowNumber, kind, ...(field === undefined ? {} : { field }) })),
+        },
+      });
     }
-
-    await tx.importRow.deleteMany({ where: { importId } });
-    // One parameterized statement per chunk of rows instead of one createMany per 1,000: measured ~3x
-    // faster for 5,500 rows (docs/import-notes.md). The values travel as one JSON parameter, never as SQL text.
-    for (let at = 0; at < save.rows.length; at += ROW_CHUNK) {
-      const chunk = JSON.stringify(
-        save.rows.slice(at, at + ROW_CHUNK).map((row) => ({
-          rowNumber: row.rowNumber,
-          kind: row.kind,
-          customerRef: row.customerRef,
-          pledgeRef: row.pledgeRef,
-          data: row.data,
-          raw: row.raw,
-          issues: row.issues,
-          problemCount: row.problemCount,
+    if (save.ops.put.length > 0) {
+      await tx.importRowChange.createMany({
+        data: save.ops.put.map((change) => ({
+          importId,
+          rowNumber: change.rowNumber,
+          kind: change.kind,
+          field: change.field,
+          value: change.value === null || change.value === undefined ? Prisma.JsonNull : json(change.value),
         })),
-      );
-      await tx.$executeRaw`
-        INSERT INTO "import_rows"
-          ("id", "importId", "rowNumber", "kind", "customerRef", "pledgeRef", "data", "raw", "issues", "problemCount", "excluded", "createdAt", "updatedAt")
-        SELECT gen_random_uuid()::text, ${importId}, r."rowNumber", r."kind"::"ImportRowKind", r."customerRef", r."pledgeRef",
-               r."data", r."raw", r."issues", r."problemCount", false, now(), now()
-        FROM jsonb_to_recordset(${chunk}::jsonb) AS r(
-          "rowNumber" int, "kind" text, "customerRef" text, "pledgeRef" text,
-          "data" jsonb, "raw" jsonb, "issues" jsonb, "problemCount" int)`;
+      });
     }
-    return save.revision + 1;
-  }, STAGE_TX);
+  }
+
+  await tx.importRow.deleteMany({ where: { importId } });
+  // One parameterized statement per chunk of rows instead of one createMany per 1,000: measured ~3x
+  // faster for 5,500 rows (docs/import-notes.md). The values travel as one JSON parameter, never as SQL text.
+  for (let at = 0; at < save.rows.length; at += ROW_CHUNK) {
+    const chunk = JSON.stringify(
+      save.rows.slice(at, at + ROW_CHUNK).map((row) => ({
+        rowNumber: row.rowNumber,
+        kind: row.kind,
+        customerRef: row.customerRef,
+        pledgeRef: row.pledgeRef,
+        data: row.data,
+        raw: row.raw,
+        issues: row.issues,
+        problemCount: row.problemCount,
+      })),
+    );
+    await tx.$executeRaw`
+      INSERT INTO "import_rows"
+        ("id", "importId", "rowNumber", "kind", "customerRef", "pledgeRef", "data", "raw", "issues", "problemCount", "excluded", "createdAt", "updatedAt")
+      SELECT gen_random_uuid()::text, ${importId}, r."rowNumber", r."kind"::"ImportRowKind", r."customerRef", r."pledgeRef",
+             r."data", r."raw", r."issues", r."problemCount", false, now(), now()
+      FROM jsonb_to_recordset(${chunk}::jsonb) AS r(
+        "rowNumber" int, "kind" text, "customerRef" text, "pledgeRef" text,
+        "data" jsonb, "raw" jsonb, "issues" jsonb, "problemCount" int)`;
+  }
+  return save.revision + 1;
 }
 
 // ─── Discard ─────────────────────────────────────────────────────────────────
