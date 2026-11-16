@@ -546,12 +546,31 @@ enum ImportStatus {
   COMMITTED
   FAILED
   UNDONE
+  // Discarded before commit: an empty record, kept so it still counts toward the daily upload limit.
+  DISCARDED
 }
 
 enum ImportRowKind {
   CUSTOMER
   PLEDGE
   ITEM
+  // An item row that belongs to no pledge yet (its pledge number belongs to two customers).
+  UNPLACED_ITEM
+}
+
+// How the column mapping was obtained. Only AI counts toward the daily AI limit.
+enum ImportMappingSource {
+  AI
+  CACHE
+  MANUAL
+}
+
+// One decision of the owner about a sheet row, re-applied on every re-stage.
+enum ImportRowChangeKind {
+  EDIT
+  ANSWER
+  EXCLUDE
+  PLACE
 }
 
 enum ImportEntityType {
@@ -584,13 +603,65 @@ model Import {
   undoneAt    DateTime?
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
+  // Fingerprint of the header row, for the per-shop mapping cache.
+  headerSignature    String?
+  mappingSource      ImportMappingSource?
+  mappingConfirmedAt DateTime?
+  // Set when the AI was called for this import (at most once); counted for the daily AI limit.
+  aiCalledAt         DateTime?
+  // { source, stage }: the sheet's headers and row counts, and the file-level output of the latest
+  // staging run (layout, open questions, notices, counts, blockers). `stage` is replaced together
+  // with the import_rows on every re-stage. Holds personal data.
+  staged             Json?
+  // Compare-and-set counter: two changes can never overwrite each other's staged result.
+  revision           Int          @default(0)
+  // Retention clock: staged data is deleted 7 days after this on an uncommitted import.
+  lastActivityAt     DateTime     @default(now())
+  discardedAt        DateTime?
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   rows        ImportRow[]
   records     ImportedRecord[]
+  source      ImportSource?
+  changes     ImportRowChange[]
 
   @@index([userId, status])
   @@index([userId, createdAt])
+  @@index([userId, headerSignature])
   @@map("imports")
+}
+
+// The parsed sheet of one import, kept until commit, discard or retention
+// cleanup. The uploaded file itself is never stored. Holds personal data.
+model ImportSource {
+  importId  String   @id
+  // { headerRowNumber, headers, rows, skipped } as the parser returned it.
+  table     Json
+  merges    Json
+  createdAt DateTime @default(now())
+  import    Import   @relation(fields: [importId], references: [id], onDelete: Cascade)
+
+  @@map("import_sources")
+}
+
+// The owner's decisions about single sheet rows: an edited value, a row
+// question's answer, an exclusion, or the pledge an unplaced item goes to.
+// Stored apart from the staged rows so a re-stage never wipes them.
+model ImportRowChange {
+  id        String              @id @default(uuid())
+  importId  String
+  // Sheet row number.
+  rowNumber Int
+  kind      ImportRowChangeKind
+  // EDIT / ANSWER: the target field key, e.g. "customer.mobile". Empty otherwise.
+  field     String              @default("")
+  // EDIT: the text, or null for "blank". ANSWER: the choice. EXCLUDE: "ROW" | "ITEM". PLACE: a sheet row of the target pledge.
+  value     Json?
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+  import    Import              @relation(fields: [importId], references: [id], onDelete: Cascade)
+
+  @@unique([importId, rowNumber, kind, field])
+  @@map("import_row_changes")
 }
 
 // One staged customer, pledge or item. Holds personal data until retention cleanup.
@@ -605,11 +676,14 @@ model ImportRow {
   raw         Json
   issues      Json          @default("[]")
   excluded    Boolean       @default(false)
+  // Issues on this row; a pledge also counts its items'. For the "with problems" filter.
+  problemCount Int          @default(0)
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
   import      Import        @relation(fields: [importId], references: [id], onDelete: Cascade)
 
   @@index([importId, kind])
+  @@index([importId, kind, rowNumber])
   @@map("import_rows")
 }
 
