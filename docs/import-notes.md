@@ -81,7 +81,7 @@ Owner decisions are in `docs/import-feature.md` §3 (upload, retention, daily li
 
 **List.** `GET /api/import?page&pageSize` (default 20, max 100): this shop's imports, newest first (`createdAt desc, id desc`), DISCARDED excluded. Each entry is `id, status, fileName, createdAt, lastActivityAt, counts, blockers` (`counts` and `blockers` are the number blocks of the latest staging run, null before the mapping is confirmed). No staged data and no cell value: `staged` is read only to pick those two blocks.
 
-**Not built in Phase 4 (for later phases):** the retention cleanup job and a commit rate limit (Phase 7 / 6).
+**Not built in Phase 4 (for later phases):** the retention cleanup job (Phase 7). A commit rate limit was decided against in Phase 6.
 
 **Insert strategy (measured, switched).** Saving 5,500 staged rows with six `createMany` calls in the transaction took 3.7 s in isolation (11.3 s inside the full DB test); one parameterized `INSERT ... SELECT FROM jsonb_to_recordset($json)` took 1.1 s. `saveStage` uses the single statement (chunks of 6,000 rows; the rows travel as one JSON parameter, never as SQL text).
 
@@ -97,6 +97,86 @@ Owner decisions are in `docs/import-feature.md` §3 (upload, retention, daily li
 | upload (parse + store sheet) | 3,903 ms | 3,680 ms |
 
 The load step is not the code: a database round trip is about 80 ms here, but any download from import-dev to this laptop runs at roughly 300 KB/s plus about 1 s (a raw 300 KB text read takes 1.5 s; Prisma JSON parsing of the sheet is 43 ms). Production functions run in `sin1`, next to the database (`vercel.json`), where `CLAUDE.md` measures about 2 ms per trip, so this step should shrink to a few round trips there. Not measured from `sin1`. If it is still slow there, the fix is to store the parsed sheet gzip-compressed (about 10x smaller), which needs a column change and is not done.
+
+## Phase 6 decisions and findings (commit, resume, undo; `lib/import/commit/`, `app/api/import/[importId]/commit|undo`)
+
+Owner decisions are in `docs/import-feature.md` §3 (released / sold pledges, staged data after commit, undo, undo baseline, deleting an imported pledge, no commit limit). Decisions made while building:
+
+**Routes** (all `maxDuration = 60`, all start with `requireImportAccess()`, no request body):
+- `POST /api/import/[id]/commit`: start. Re-stages with the shop's customers and item types as they are now. Blocked → the fresh result is saved (the owner sees the new problems) and the reply is 409 `BLOCKED` with the blocker numbers. Nothing to import → 409 `NOTHING_TO_IMPORT`. Else, in one transaction: lock the `users` row, another import of the shop is `COMMITTING` → 409 `COMMIT_IN_PROGRESS`, then the re-stage and `IN_REVIEW → COMMITTING` as one compare-and-set on `revision` (a second start → 409). `saveStage` was split: its body is now `writeStage(tx, …, { from, to })`, shared by both.
+- `POST …/commit/chunk`: the next chunk. Locks the import row (`FOR UPDATE`), so two clicks are serialized and the second finds its rows already recorded. Replies `{ status, done, progress }`; the last one carries `counts`. It also continues a commit whose browser tab was closed (the import is still `COMMITTING`).
+- `POST …/commit/resume`: `FAILED → COMMITTING` under the same lock and one-commit rule.
+- `POST …/undo`: from `COMMITTED` or `FAILED`.
+- While `COMMITTING`, `FAILED`, `COMMITTED` or `UNDONE`, every staging route answers 409 (no code change was needed: they all require `IN_REVIEW` or an open status).
+
+**A chunk** is one transaction (`COMMIT_TX`: 30 s) of a fixed number of statements, whatever its size: `createMany` for customers, pledges, items, audits and records with ids generated up front, then one `UPDATE` that sets the fingerprints. Order inside: approved new item types (once; a label that meanwhile exists is recorded `LINKED`) → the next pledges without a `PLEDGE` record, by sheet row → their customers → when no pledge is left, customers that have none (customers-only files) → when nothing is left, finish in the same transaction. Records use the staged row's id as `importRowId`; item types use `type:<label>`.
+
+**What is written** (`lib/import/commit/build.ts`, pure): every value goes through `CustomerImportSchema` / `PledgeImportSchema` again (strict) and each field is named; nothing is spread.
+- `pledgeDate = new Date("YYYY-MM-DD")` (midnight UTC, as the pledge route); `Pledge.createdAt` = the same; items `+ index` ms. Release date the same way.
+- Item `netWeightOfMetal = Decimal(metalContent(net, purity).toFixed(3))`; pledge net weights are Decimal sums of those per metal. `calculationVersion = CALCULATION_VERSION`.
+- Item type: the catalogue's own spelling of the label (compared without case); a label that is no longer in the catalogue fails the chunk (`ITEM_TYPE_GONE`).
+- `allowCompounding` absent → `true` (route and column default). A staged `durationMonths` is stored as given.
+- `RELEASED`: status + release date. `SOLD`: sale price (+ release date if the file has one). `totalInterest`, `receivableAmount` and the `last*` columns are left empty.
+- A created customer's `createdAt` = their earliest imported pledge date; a customer with no pledge (customers-only file) keeps `now`. A linked customer is checked (exists, this shop, not deleted) and never written.
+- The `IMPORTED` audit row: principal, rate, compounding, version, net weights, duration and release date if any; prices, market value, LTV, interest and receivable null. Its own `createdAt` is the real import time (not backdated).
+- No `CashEntry`, no `Transaction`.
+
+**Failure.** A chunk that throws rolls back whole; the service then sets `FAILED` with a fixed message per code (`LINKED_CUSTOMER_GONE`, `ITEM_TYPE_GONE`, `ROW_INVALID`, `TIMEOUT`, `UNEXPECTED`) and answers 500 `COMMIT_FAILED` with that code. The log line has the code and the error class name only.
+
+**Finish.** `COMMITTED`, `committedAt`, `counts` = `{ customersCreated, customersLinked, pledges, items, itemTypesCreated, rowsExcluded }`. Deleted in the same transaction: `import_rows`, `import_row_changes`, `import_sources`; `fileAnswers` is cleared. `staged` keeps the numbers of the last run (for the list) with `openQuestions` and `notices` emptied. The mapping and header signature stay (mapping cache).
+
+**Undo** (`undoImport`). Refused with 409 `UNDO_BLOCKED` and `reasons: [{ code, count, message }]`:
+
+| Code | Check |
+|---|---|
+| `HAS_PAYMENTS` | a `Transaction` on a created pledge |
+| `HAS_CASH_ENTRIES` | a `CashEntry` on a created pledge or created customer |
+| `PLEDGE_CLOSED` | an audit row other than `IMPORTED` |
+| `HAS_INVENTORY` | an `InventoryItem` sourced from a created pledge |
+| `PLEDGE_CHANGED` | the pledge's fingerprint differs, or it no longer equals its one `IMPORTED` audit row |
+| `CUSTOMER_CHANGED` | a created customer's fingerprint differs |
+| `CUSTOMER_HAS_OTHER_PLEDGES` | a created customer has a pledge this import did not create |
+
+Then: `IMPORTED` audits → the created pledges (items and alerts cascade) → created customers → created item types that no pledge item of the shop still uses (`itemTypesKept` counts the ones left). Linked customers and linked types are never touched. A pledge the owner already deleted matches nothing and is skipped. A `FAILED` import's staged data is deleted too. Records stay; status `UNDONE`.
+
+**Fingerprint: computed by Postgres, not in JS** (`lib/import/commit/fingerprintSql.ts`; changed while building). SHA-256 over a `jsonb_build_array` of the owner-editable values: customer = name, region, address, mobile, gender, Aadhaar, remark, both photo links, pinned, portal-blocked, deletedAt; pledge = customer id, dates, amount, rate, compounding, status, sale price, duration, remark, photo, net weights, interest, receivable, and its items in `createdAt` order. Blank and missing text are the same. Not hashed: `updatedAt`, `viewToken`, the five `last*` columns. The same SQL expression is used at commit (an `UPDATE` after the inserts) and at undo (a `count … WHERE fingerprint IS DISTINCT FROM <expression>`), so the two cannot disagree on number or date formats, and undo downloads no row. First version compared in JS and loaded every pledge: undoing 2,000 pledges from a laptop ran past the 30 s transaction limit.
+
+**Background writers of pledges and customers (checked, so undo ignores them):**
+- `app/api/cron/evaluate-risk`: raw `UPDATE "pledges"` of `lastAmountOwed`, `lastMarketValue`, `lastCalculatedLtv`, `lastRiskTier`, `lastEvaluatedAt` on ACTIVE pledges (does not touch `updatedAt`); inserts `PledgeAlert` rows; upserts `FinancialSnapshot`.
+- `app/api/cron/update-prices`: `MetalPrice` / `ExchangeRate` only. Webhooks: `User` only.
+- Nothing in the background writes `customers`. `scripts/*` are run by hand.
+
+**Measured on import-dev, from a laptop** (`IMPORT_DB_TESTS=1 npx vitest run tests/import/commit.db.test.ts`; a round trip is ~80 ms here, ~2 ms from `sin1`):
+
+| Step | Time |
+|---|---|
+| start (re-stage 2,000 rows + save) | 5.8 s |
+| one chunk of 200 pledges with their customers | 5.2 – 7.9 s (10 chunks for 2,000 pledges) |
+| whole commit, 2,000 pledges / 1,500 customers | 67 s over 11 requests |
+| undo of all 2,000 | 2.6 s (12 statements, 75 – 350 ms each) |
+
+`PLEDGES_PER_CHUNK = 200`: the slowest chunk is 7.9 s against a 30 s transaction limit and a 60 s function limit. A chunk is the same ~12 statements at any size; most of the time here is uploading the rows at laptop speed. Not measured from `sin1`.
+
+**Tests.** `tests/import/commitBuild.test.ts` (pure, also under `TZ=Asia/Kolkata`), `tests/import/api/commit.test.ts` (mocked: states, one commit per shop, staging frozen), guard states and cross-tenant denial of the four routes in `tests/import/api/access.test.ts` (they are in `ROUTES_WITH_ID`), and `tests/import/commit.db.test.ts` (import-dev). The risk-job test runs the real `evaluate-risk` route, which works on the whole book: it also refreshes the cached risk columns, alerts and snapshots of the other pledges on import-dev, as its nightly run does.
+
+### A RELEASED pledge with no RELEASED audit row (read-only check; nothing changed)
+
+Imported released pledges have `status = RELEASED`, a release date, and no interest, receivable or `RELEASED` audit. Nothing crashes: every reader either falls back to the pledge row or treats the figures as null / 0. Checked by reading the code, and the DB test calls the pledge detail route, the Released report and the financial summary for such a pledge (all 200).
+
+| Where | What happens |
+|---|---|
+| Pledge detail (`GET …/pledges/[pledgeId]`, page and `PledgeDetailMobile`) | `closingAudit` is null; the page falls back to the pledge row. Closed date is shown; settled amount and interest show as empty; market value, LTV and prices at release are empty. |
+| Release page, closed card | Release date is shown. **"Receivable" shows ₹0** (`receivableAmount ?? 0`). |
+| Sell page, RELEASED card | Same ₹0. |
+| Reports → Released tab and its xlsx / PDF export | The pledge **is listed** (the tab filters on status + `releaseDate`). Interest accrued shows **0**; the receivable column and the receivable total use **the loan amount** (`receivableAmount ?? loanAmount`); LTV empty. So the totals read as if these loans were repaid with no interest. |
+| Reports summary strip | Counted as a released pledge. |
+| Customer financial summary | Counted in `released`. **Not in** lifetime interest earned or the settlements list (both read `RELEASED` audits). |
+| Dashboard monthly performance | Counted in "pledges released" for its release month (if within 12 months). **Not in** amount received or interest received (audit-based). |
+| Customer portal (`/view/[token]`) | Shown greyed as released, interest 0, not in the total due. |
+| Risk job, LTV page, Active report | Not included (they read open pledges only). |
+| Pledge delete | Refused (released). Undo removes it. |
+
+An imported `SOLD` pledge has a sale price, no `SOLD` audit and no inventory item: the release / sell pages' closed card shows the sale price as the acquisition cost and, because the receivable is empty, **the whole sale price as "cash paid to customer"**. It appears in no inventory list and no sales figure.
 
 ## Known edge cases (Phase 3, accepted)
 
@@ -115,3 +195,7 @@ Found in the verification reviews; none changes a confirmed number. Phase 4/5 sh
 
 - `npm run build` prints `GET /api/market-rates failed: Dynamic server usage ... used headers` while collecting pages. The build still succeeds. The route is not part of the import feature and was not touched; whether the message is older than this branch was not checked.
 - `app/api/customers/[customerId]/pledges/route.ts` accepts any `pledgeDate` string (already listed in CLAUDE.md "Known gaps"). The import validates dates itself (`targetSchema.ts`: real calendar date, 1990-01-01 to tomorrow).
+- The customer portal (`app/view/[token]/page.tsx`) treats every pledge that is not `RELEASED` as open: a `SOLD` pledge gets live interest and is added to the total due. Not specific to imports (a pledge sold to inventory in the app behaves the same), but an import can create `SOLD` pledges, so their customers' portal would show them as due. Not touched.
+- Release page and sell page closed cards show `₹0` for a missing receivable, and for `SOLD` derive "cash paid" from it (see "A RELEASED pledge with no RELEASED audit row" above). Correct for pledges closed in the app; misleading for imported closed pledges. Not touched.
+- Reports → Released: a released pledge without figures shows interest 0 and its loan amount as the receivable, in rows and totals. Same cause. Not touched.
+- `rm -rf .next` was not run after the Phase 6 migration (the command was not permitted in the session). Clear it before the next `next dev`.
