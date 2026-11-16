@@ -38,7 +38,7 @@ Owner-confirmed rules are in `docs/import-feature.md` §3, §7, §8. Decisions m
 - **A region taken from the file's addresses never splits a name** (review fix). With no region column, rows of one name are told apart only by address and mobile (the "address" / "mobile" line), whatever the region answer is (`ONE`, `FROM_ADDRESS`, `FULL_ADDRESS`). Only a region column in the file can produce a "region" line. Tested for all three modes.
 - **An entirely empty mapped column counts as not mapped** (review fix) for every field with a file-wide fallback (`FIELDS_WITH_FALLBACK` in `lib/import/stage/columns.ts`): region, address, pledge number (one-row-per-item grouping), interest rate, compounding period, allow-compounding, duration, item type, item name, metal, gross weight, net weight, purity. Name, mobile, dates, amounts, status, sale price, remark, quantity, photos, gender and Aadhaar have no file-wide fallback question and are unchanged. A column with at least one value is mapped even if every value is invalid (row errors, not a file-wide question). Blank or 0 duration = not recorded. A duplicate pledge number in a one-row-per-pledge file is an error on the later row.
 - **Unknown weight-unit word** is asked once per word. Tola is one question per file (`answers.tola`).
-- **Still row-level, no answer path yet (Phase 4):** heavy gold item, ambiguous purity cell, two different mobiles in one cell.
+- **Row-level questions** (heavy gold item, ambiguous purity cell, two different mobiles in one cell) have an answer path since Phase 4: `POST /api/import/[id]/rows/answer`.
 - **Synonym list** lives in `lib/import/stage/itemType.ts`; hasli, kada, tops and mangalsutra are merged across scripts but not mapped to a default catalogue type (they are asked, once, in the Item setup table).
 - `StageResult` is client-safe; Phase 4 loads `itemTypes` (defaults + the shop's own) and `existingCustomers` (not deleted) and persists the output as `ImportRow`s.
 
@@ -47,6 +47,56 @@ Owner-confirmed rules are in `docs/import-feature.md` §3, §7, §8. Decisions m
 `getImportBlockers(result)` in `lib/import/stage/blockers.ts` returns `{ blocked, errors, checks, openSteps, unplacedItems }`. It is the only definition of "the import cannot continue": **Phases 4, 5 and 6 must call it and must not re-derive it** from `counts` or from issue kinds. Blocking are: `error` issues, `check` issues ("Needs your check"), open file-wide questions, open review-table lines and row questions (together `openSteps`), and unplaced items. Anything new that must block is added in that one function.
 
 **Issues are only valid straight after a fresh `stageImport` run.** Never store issues (or the blocker numbers) and read them later; after any answer, edit or exclusion, re-run `stageImport` and read the new result. A stored `check` would outlive the line it belongs to (the issue schema accepts `check`, so nothing would reject it).
+
+## Phase 4 decisions and findings (API routes, `lib/import/review/`, `app/api/import/`)
+
+Owner decisions are in `docs/import-feature.md` §3 (upload, retention, daily limits, discard, excluding, mapping change, tops). Decisions made while building:
+
+**Routes.** `POST /api/import` (upload), `GET` / `DELETE /api/import/[id]` (read, discard), `POST` / `PUT /api/import/[id]/mapping` (propose, confirm), `PATCH .../answers`, `PATCH .../rows` (edit), `POST .../rows/exclude`, `POST .../rows/answer`, `POST .../rows/place`. Every handler starts with `requireImportAccess()`; every query is in `lib/import/review/store.ts` and scoped `{ id, userId }` (rows under an import also carry `import: { userId }`). Another shop's import, a discarded import and an id that is not a uuid are all the same 404.
+
+**Storage.**
+- `import_sources`: the parsed sheet as one JSON value (1:1 with the import). The file is never stored.
+- `imports.staged`: `{ source, stage }`. `source` = headers, header row number, row count, skipped rows (what the read route may show of the sheet); `stage` = the file-level output of the latest run (layout, open questions, notices, counts, `getImportBlockers` result, new item types, excluded-row count), null until the mapping is confirmed.
+- `import_rows`: one row per staged customer, pledge, item (`kind ITEM`, linked by `pledgeRef`) and unplaced item (`kind UNPLACED_ITEM`). `data` is an envelope `{ rowRef, rowNumbers, values, link?, notice?, candidates? }`; **Phase 6 reads the target-schema values from `data.values`**. `problemCount` on a pledge includes its items' issues.
+- `import_row_changes`: the owner's row decisions, unique on (import, sheet row, kind, field): `EDIT` (value text or null), `ANSWER`, `EXCLUDE` (`"ROW"` / `"ITEM"`), `PLACE` (first sheet row of the target pledge).
+- `ImportRow.excluded` (Phase 0) is not used: an excluded row is not staged at all, so it has no `import_rows` row. Excluded rows are served from the parsed sheet (`GET ...?kind=EXCLUDED`, paged: sheet row number + that row's file values).
+
+**Re-stage rule.** Every change (confirm mapping, answer, edit, exclude/include, row answer, placement) ends in one fresh `stageImport` run and one transaction (`saveStage`) that replaces `staged.stage` and every `import_rows` row together. The transaction first does a compare-and-set on `imports.revision` (`updateMany where { id, userId, revision }`): a concurrent change gets 409 `CONFLICT` instead of overwriting. Timeout `STAGE_TX = { timeout: 15 s, maxWait: 5 s }`; a timeout rolls back (the previous staged result stays whole) and the route answers 503 `STAGE_TIMEOUT`. The read route does not re-stage; it reads what the last change stored. **Phase 6 must re-stage at commit start** (the shop's customers and item types may have changed since).
+
+**Row changes are inputs of the staging engine** (`StageInput.rowChanges`; with none, the engine behaves exactly as in Phase 3):
+- *Edits* replace the cell for (sheet row, field) and are normalized, grouped and validated like file values. `raw` keeps the file's value. An edited value is in the app's own units: grams (whatever the column header says), percent per year (whatever the rate unit answer is), months for the duration. For a field with no column, the edited row uses its edit and every other row the file-wide answer.
+- File-wide facts (date order, rate unit, the 1, 2, 3 counter, small day counts) are read from the file only, so one edit never changes how other rows are read. An edited region on a file with no region column never opens a "same person?" line.
+- An edit of a customer is written to all of that customer's sheet rows; an edit of a pledge to the row its values are read from plus its rows that already hold a value in that column (never to a blank continuation row, which would stop being one); an edit of an item to its row. An edit removes a row answer on the same field.
+- *Exclusions* are sheet rows. Scope `ROW`: the row stages no customer and no pledge. Scope `ITEM`: only the row's item is dropped (one item of a pledge with several; the last item is refused with `LAST_ITEM`, exclude the pledge). Excluded rows stay in the table, so "the row above" never shifts: a blank continuation row under an excluded row does not join the pledge above it; it becomes a pledge with no customer, i.e. a visible error the owner fixes or excludes.
+- *Placements*: an unplaced item joins the chosen pledge only while that pledge is one of its candidates (`StagedUnplacedItem.candidates`, the pledges that carry its pledge number); a blank row under it follows it.
+- *Row answers*: heavy gold item `"GRAMS"` (the "No, I will correct it" option is an edit, not an answer); ambiguous purity `karat` / `fineness` / `percent`; two mobiles in one cell is stored as an edit of the mobile (only one of the offered numbers is accepted). When the two numbers sit next to the name (no mobile column) the name is cleaned too.
+
+**Mapping.** Proposal order: the shop's latest confirmed mapping with the same `headerSignature` (`CACHE`, columns re-named to this file's header spelling) → one AI call (`AI`) → `MANUAL` with a reason code (`AI_LIMIT`, `NOT_CONFIGURED`, provider reasons). One AI attempt per import (`aiCalledAt`), reserved inside the daily limit before the call; a failed attempt counts. Asking again returns the stored proposal. The confirm body is `{ layout, fields: { field: column | null } }`; a column that is not a header → 400 `UNKNOWN_COLUMN`; no name column → 400 `NAME_REQUIRED`. A confirmed mapping is stored with confidence 1 and no questions. The answers cleared by a changed mapping are `COLUMN_VALUE_ANSWERS` in `lib/import/review/schemas.ts`.
+
+**Limits.** Counted from `imports` inside a transaction that locks the shop's `users` row (`FOR UPDATE`), per IST calendar day: 10 uploads (`createdAt`; a discarded import still counts; over → 429 `UPLOAD_LIMIT`), 5 AI calls (`aiCalledAt`; over → manual mapping, 200). A sheet-list reply (several sheets, none chosen) stores nothing and is not counted.
+
+**Upload.** 413 on a declared `Content-Length` above 4 MB + 64 KB (multipart framing) before the body is read, and again on the file's actual bytes. Parse errors → 422 with the parser's code and fixed message. No data rows → 422 `NO_DATA_ROWS`.
+
+**Tops.** `suggestType` now suggests Earrings for tops / टॉप्स (`SUGGESTED_AS` in `lib/import/stage/itemType.ts`). The fixture answers of samples 1 and 4 accept suggestions, so their new-item-type counts dropped by one (7 → 6, 8 → 7): tops is mapped to Earrings instead of created.
+
+**List.** `GET /api/import?page&pageSize` (default 20, max 100): this shop's imports, newest first (`createdAt desc, id desc`), DISCARDED excluded. Each entry is `id, status, fileName, createdAt, lastActivityAt, counts, blockers` (`counts` and `blockers` are the number blocks of the latest staging run, null before the mapping is confirmed). No staged data and no cell value: `staged` is read only to pick those two blocks.
+
+**Not built in Phase 4 (for later phases):** the retention cleanup job and a commit rate limit (Phase 7 / 6).
+
+**Insert strategy (measured, switched).** Saving 5,500 staged rows with six `createMany` calls in the transaction took 3.7 s in isolation (11.3 s inside the full DB test); one parameterized `INSERT ... SELECT FROM jsonb_to_recordset($json)` took 1.1 s. `saveStage` uses the single statement (chunks of 6,000 rows; the rows travel as one JSON parameter, never as SQL text).
+
+**Measured, 2,000 sheet rows -> 5,500 staged rows, import-dev, from a laptop** (`IMPORT_DB_TESTS=1 npx vitest run tests/import/import.db.test.ts`; timings vary run to run):
+
+| Step | Before the switch | After |
+|---|---|---|
+| save transaction (limit 15,000 ms) | 11,292 ms | 1,092 ms |
+| one staging run (CPU) | 138 ms | 116 ms |
+| load sheet + changes + shop context | 8,574 ms | 8,088 ms |
+| one row edit, whole request | 12,781 ms | 11,606 ms |
+| confirm mapping, whole request | 20,569 ms | 9,851 ms |
+| upload (parse + store sheet) | 3,903 ms | 3,680 ms |
+
+The load step is not the code: a database round trip is about 80 ms here, but any download from import-dev to this laptop runs at roughly 300 KB/s plus about 1 s (a raw 300 KB text read takes 1.5 s; Prisma JSON parsing of the sheet is 43 ms). Production functions run in `sin1`, next to the database (`vercel.json`), where `CLAUDE.md` measures about 2 ms per trip, so this step should shrink to a few round trips there. Not measured from `sin1`. If it is still slow there, the fix is to store the parsed sheet gzip-compressed (about 10x smaller), which needs a column change and is not done.
 
 ## Known edge cases (Phase 3, accepted)
 
@@ -63,4 +113,5 @@ Found in the verification reviews; none changes a confirmed number. Phase 4/5 sh
 
 ## Found, not fixed
 
+- `npm run build` prints `GET /api/market-rates failed: Dynamic server usage ... used headers` while collecting pages. The build still succeeds. The route is not part of the import feature and was not touched; whether the message is older than this branch was not checked.
 - `app/api/customers/[customerId]/pledges/route.ts` accepts any `pledgeDate` string (already listed in CLAUDE.md "Known gaps"). The import validates dates itself (`targetSchema.ts`: real calendar date, 1990-01-01 to tomorrow).
