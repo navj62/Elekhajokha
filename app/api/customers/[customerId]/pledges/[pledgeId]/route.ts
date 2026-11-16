@@ -382,7 +382,12 @@ export async function DELETE(req: Request, context: RouteContext) {
     // protected at the DB level (onDelete: Restrict). Block here for a clean error
     // instead of an opaque FK failure. Deliberately NOT behind confirmDelete —
     // this is not a user-overridable acknowledgement.
-    const auditCount = await prisma.pledgeAudit.count({ where: { pledgeId } });
+    // An IMPORTED row only says the pledge came from a file import; it is not
+    // the record of a release or sale, so it does not block deletion and is
+    // removed with the pledge below. Every other audit row still blocks.
+    const auditCount = await prisma.pledgeAudit.count({
+      where: { pledgeId, action: { not: "IMPORTED" } },
+    });
     if (auditCount > 0) {
       return NextResponse.json(
         {
@@ -437,6 +442,17 @@ export async function DELETE(req: Request, context: RouteContext) {
             AND p.status IN ('ACTIVE', 'OVERDUE')
           FOR UPDATE OF p`;
         if (locked.length === 0) return 0;
+
+        // Restrict FK: the import's own audit rows go first. Scoped like the
+        // delete itself; a release/sale audit is left in place and the
+        // P2003 handler below still reports it.
+        await tx.pledgeAudit.deleteMany({
+          where: {
+            pledgeId,
+            action: "IMPORTED",
+            pledge: { customerId, customer: { userId: user.id } },
+          },
+        });
 
         await reversePledgeEntries(tx, user.id, pledgeId);
 
