@@ -698,6 +698,10 @@ model ImportedRecord {
   entityType  ImportEntityType
   entityId    String
   action      ImportRecordAction
+  // CREATED customers and pledges: SHA-256 of the values the import wrote.
+  // Undo recomputes it from the live row to see whether the owner changed
+  // anything since. A hash only: no personal data is duplicated here.
+  fingerprint String?
   createdAt   DateTime           @default(now())
   import      Import             @relation(fields: [importId], references: [id], onDelete: Cascade)
 
