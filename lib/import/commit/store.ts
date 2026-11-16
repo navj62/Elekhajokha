@@ -19,7 +19,7 @@ import { ImportHttpError, conflict, notFound } from "../review/http";
 import type { ImportStatusName, StoredRowData, StoredStaged } from "../review/restage";
 import { STAGE_TX, type StageSave, lockUser, writeStage } from "../review/store";
 import { CommitDataError, type CustomerWrite, type PledgeWrite, buildCustomer, buildPledge } from "./build";
-import { customerFingerprint, pledgeFingerprint } from "./fingerprint";
+import { CUSTOMER_FINGERPRINT, PLEDGE_FINGERPRINT, PLEDGE_MATCHES_AUDIT } from "./fingerprintSql";
 
 type Tx = Prisma.TransactionClient;
 const json = (value: unknown) => value as Prisma.InputJsonValue;
@@ -273,13 +273,20 @@ async function ensureCustomers(tx: Tx, userId: string, importId: string, rows: r
       entityType: "CUSTOMER",
       entityId: id,
       action: "CREATED",
-      fingerprint: customerFingerprint({ ...write, isPinned: false, isPortalBlocked: false, deletedAt: null }),
       createdAt: now,
     });
     ids.set(row.id, id);
   }
   if (customers.length > 0) await tx.customer.createMany({ data: customers });
   if (records.length > 0) await tx.importedRecord.createMany({ data: records });
+  if (customers.length > 0) {
+    // The hash of what was just written, computed by the database (fingerprintSql.ts).
+    await tx.$executeRaw`
+      UPDATE "imported_records" d SET "fingerprint" = ${CUSTOMER_FINGERPRINT}
+      FROM "customers" c
+      WHERE d."importId" = ${importId} AND d."entityType" = 'CUSTOMER' AND d."action" = 'CREATED'
+        AND d."fingerprint" IS NULL AND c."id" = d."entityId" AND c."userId" = ${userId}`;
+  }
   return ids;
 }
 
@@ -380,7 +387,6 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
       entityType: "PLEDGE",
       entityId: id,
       action: "CREATED",
-      fingerprint: pledgeFingerprint({ ...write, customerId, totalInterest: null, receivableAmount: null, items: pledgeItems }),
       createdAt: now,
     });
   }
@@ -388,6 +394,12 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
   await tx.pledgeItem.createMany({ data: items });
   await tx.pledgeAudit.createMany({ data: audits });
   await tx.importedRecord.createMany({ data: records });
+  // The hash of what was just written (pledge and items), computed by the database (fingerprintSql.ts).
+  await tx.$executeRaw`
+    UPDATE "imported_records" d SET "fingerprint" = ${PLEDGE_FINGERPRINT}
+    FROM "pledges" p
+    WHERE d."importId" = ${importId} AND d."entityType" = 'PLEDGE' AND d."action" = 'CREATED'
+      AND d."fingerprint" IS NULL AND p."id" = d."entityId"`;
 }
 
 /** Deletes everything that holds file contents. The import record, its mapping and its numbers stay. */
@@ -509,8 +521,10 @@ const UNDO_MESSAGE: Record<UndoReasonCode, (count: number) => string> = {
 
 export type UndoResult = { pledges: number; customers: number; itemTypes: number; itemTypesKept: number };
 
-const sameDecimal = (a: Prisma.Decimal | null, b: Prisma.Decimal | null) => (a === null || b === null ? a === b : a.equals(b));
-const sameDate = (a: Date | null, b: Date | null) => (a === null || b === null ? a === b : a.getTime() === b.getTime());
+/** Entity ids this import created, as a subquery. */
+const createdIds = (importId: string, entityType: "PLEDGE" | "CUSTOMER") => Prisma.sql`
+  (SELECT d."entityId" FROM "imported_records" d
+   WHERE d."importId" = ${importId} AND d."entityType" = ${entityType}::"ImportEntityType" AND d."action" = 'CREATED')`;
 
 /**
  * Undo, all in one transaction. Removes what this import CREATED (never a
@@ -518,141 +532,141 @@ const sameDate = (a: Date | null, b: Date | null) => (a === null || b === null ?
  * touched it since: a payment, a cash entry, a release or sale, an inventory
  * item, a changed value, or a new pledge on a created customer. Automatic
  * updates (the risk job's last* columns, alerts) are not looked at, and
- * neither is updatedAt. Pledges the owner already deleted are skipped.
+ * neither is updatedAt. Pledges the owner already deleted are skipped: a
+ * record whose pledge is gone simply matches nothing.
+ *
+ * Every check and every delete is one statement that works inside the
+ * database from the import's records: nothing is downloaded, so the time does
+ * not grow with what the import holds. Each statement carries the shop's id.
+ * `trace` receives how long each step took (tests print it).
  */
-export async function undoImport(userId: string, importId: string, now = new Date()): Promise<UndoResult> {
+export async function undoImport(
+  userId: string,
+  importId: string,
+  now = new Date(),
+  trace?: (step: string, ms: number) => void,
+): Promise<UndoResult> {
+  const pledgeIds = createdIds(importId, "PLEDGE");
+  const customerIds = createdIds(importId, "CUSTOMER");
   return prisma.$transaction(async (tx) => {
+    const timed = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
+      const started = performance.now();
+      try {
+        return await run();
+      } finally {
+        trace?.(step, performance.now() - started);
+      }
+    };
+    const count = async (step: string, query: Prisma.Sql): Promise<number> =>
+      timed(step, async () => (await tx.$queryRaw<{ n: number }[]>(query))[0]?.n ?? 0);
+
     const status = await lockImport(tx, userId, importId);
     if (status === null) throw notFound();
     if (status !== "COMMITTED" && status !== "FAILED") throw conflict("NOT_UNDOABLE");
 
-    const records = await tx.importedRecord.findMany({
-      where: { importId, action: "CREATED" },
-      select: { entityType: true, entityId: true, fingerprint: true },
-    });
-    const printOf = new Map(records.map((record) => [record.entityId, record.fingerprint]));
-    const idsOf = (type: string) => records.filter((record) => record.entityType === type).map((record) => record.entityId);
-    const recordedPledges = idsOf("PLEDGE");
-    const recordedCustomers = idsOf("CUSTOMER");
-    const recordedTypes = idsOf("ITEM_TYPE");
-
     // Lock the pledges that still exist, in id order: the lock the release, sale, payment and delete paths wait on.
-    const locked =
-      recordedPledges.length === 0
-        ? []
-        : await tx.$queryRaw<{ id: string }[]>`
-            SELECT p.id FROM "pledges" p
-            JOIN "customers" c ON c.id = p."customerId"
-            WHERE p.id IN (${Prisma.join(recordedPledges)}) AND c."userId" = ${userId}
-            ORDER BY p.id COLLATE "C"
-            FOR UPDATE OF p`;
-    const pledgeIds = locked.map((row) => row.id);
-
-    const [payments, cashEntries, closures, inventory, pledges, customers] = await Promise.all([
-      tx.transaction.count({ where: { pledgeId: { in: pledgeIds } } }),
-      tx.cashEntry.count({ where: { userId, OR: [{ pledgeId: { in: pledgeIds } }, { customerId: { in: recordedCustomers } }] } }),
-      tx.pledgeAudit.findMany({ where: { pledgeId: { in: pledgeIds }, action: { not: "IMPORTED" } }, select: { pledgeId: true }, distinct: ["pledgeId"] }),
-      tx.inventoryItem.count({ where: { ownerId: userId, sourcePledgeId: { in: pledgeIds } } }),
-      tx.pledge.findMany({
-        where: { id: { in: pledgeIds }, customer: { userId } },
-        select: {
-          id: true,
-          customerId: true,
-          pledgeDate: true,
-          loanAmount: true,
-          interestRate: true,
-          compoundingDuration: true,
-          allowCompounding: true,
-          status: true,
-          releaseDate: true,
-          salePrice: true,
-          durationMonths: true,
-          remark: true,
-          itemPhoto: true,
-          netWeightOfGold: true,
-          netWeightOfSilver: true,
-          totalInterest: true,
-          receivableAmount: true,
-          items: {
-            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-            select: { itemType: true, metalType: true, itemName: true, quantity: true, grossWeight: true, netWeight: true, purity: true, netWeightOfMetal: true },
-          },
-          pledgeAudits: {
-            where: { action: "IMPORTED" },
-            select: {
-              principal: true,
-              interestRate: true,
-              allowCompounding: true,
-              compoundingDuration: true,
-              durationMonths: true,
-              netWeightOfGold: true,
-              netWeightOfSilver: true,
-              releaseDate: true,
-            },
-          },
-        },
-      }),
-      tx.customer.findMany({
-        where: { id: { in: recordedCustomers }, userId },
-        select: {
-          id: true,
-          name: true,
-          region: true,
-          address: true,
-          mobile: true,
-          gender: true,
-          aadharNo: true,
-          remark: true,
-          idProofImg: true,
-          customerImg: true,
-          isPinned: true,
-          isPortalBlocked: true,
-          deletedAt: true,
-        },
-      }),
-    ]);
-    const customerIds = customers.map((customer) => customer.id);
-    const otherPledges = await tx.pledge.count({ where: { customerId: { in: customerIds }, id: { notIn: pledgeIds } } });
-
-    // A pledge is unchanged when it still equals what the import wrote: its fingerprint, and its IMPORTED audit snapshot.
-    const pledgesChanged = pledges.filter((pledge) => {
-      if (pledgeFingerprint(pledge) !== printOf.get(pledge.id)) return true;
-      const audit = pledge.pledgeAudits[0];
-      if (audit === undefined || pledge.pledgeAudits.length !== 1) return true;
-      return !(
-        sameDecimal(audit.principal, pledge.loanAmount) &&
-        sameDecimal(audit.interestRate, pledge.interestRate) &&
-        audit.allowCompounding === pledge.allowCompounding &&
-        audit.compoundingDuration === pledge.compoundingDuration &&
-        sameDecimal(audit.durationMonths, pledge.durationMonths) &&
-        sameDecimal(audit.netWeightOfGold, pledge.netWeightOfGold) &&
-        sameDecimal(audit.netWeightOfSilver, pledge.netWeightOfSilver) &&
-        sameDate(audit.releaseDate, pledge.releaseDate)
-      );
-    }).length;
-    const customersChanged = customers.filter((customer) => customerFingerprint(customer) !== printOf.get(customer.id)).length;
+    await count(
+      "lock",
+      Prisma.sql`
+        SELECT count(*)::int AS n FROM (
+          SELECT p."id" FROM "pledges" p
+          JOIN "customers" c ON c."id" = p."customerId"
+          WHERE p."id" IN ${pledgeIds} AND c."userId" = ${userId}
+          ORDER BY p."id" COLLATE "C"
+          FOR UPDATE OF p) locked`,
+    );
 
     const found: [UndoReasonCode, number][] = [
-      ["HAS_PAYMENTS", payments],
-      ["HAS_CASH_ENTRIES", cashEntries],
-      ["PLEDGE_CLOSED", closures.length],
-      ["HAS_INVENTORY", inventory],
-      ["PLEDGE_CHANGED", pledgesChanged],
-      ["CUSTOMER_CHANGED", customersChanged],
-      ["CUSTOMER_HAS_OTHER_PLEDGES", otherPledges],
+      ["HAS_PAYMENTS", await count("payments", Prisma.sql`SELECT count(*)::int AS n FROM "transactions" t WHERE t."pledgeId" IN ${pledgeIds}`)],
+      [
+        "HAS_CASH_ENTRIES",
+        await count(
+          "cash entries",
+          Prisma.sql`
+            SELECT count(*)::int AS n FROM "cash_entries" e
+            WHERE e."userId" = ${userId} AND (e."pledgeId" IN ${pledgeIds} OR e."customerId" IN ${customerIds})`,
+        ),
+      ],
+      [
+        "PLEDGE_CLOSED",
+        await count(
+          "closures",
+          Prisma.sql`
+            SELECT count(DISTINCT a."pledgeId")::int AS n FROM "pledge_audits" a
+            WHERE a."action" <> 'IMPORTED' AND a."pledgeId" IN ${pledgeIds}`,
+        ),
+      ],
+      [
+        "HAS_INVENTORY",
+        await count(
+          "inventory",
+          Prisma.sql`SELECT count(*)::int AS n FROM "inventory_items" v WHERE v."ownerId" = ${userId} AND v."sourcePledgeId" IN ${pledgeIds}`,
+        ),
+      ],
+      [
+        // A pledge is unchanged when it still equals what the import wrote: its fingerprint, and its IMPORTED audit snapshot.
+        "PLEDGE_CHANGED",
+        await count(
+          "pledge values",
+          Prisma.sql`
+            SELECT count(*)::int AS n FROM "pledges" p
+            JOIN "imported_records" d ON d."entityId" = p."id" AND d."importId" = ${importId}
+              AND d."entityType" = 'PLEDGE' AND d."action" = 'CREATED'
+            WHERE d."fingerprint" IS DISTINCT FROM ${PLEDGE_FINGERPRINT} OR NOT ${PLEDGE_MATCHES_AUDIT}`,
+        ),
+      ],
+      [
+        "CUSTOMER_CHANGED",
+        await count(
+          "customer values",
+          Prisma.sql`
+            SELECT count(*)::int AS n FROM "customers" c
+            JOIN "imported_records" d ON d."entityId" = c."id" AND d."importId" = ${importId}
+              AND d."entityType" = 'CUSTOMER' AND d."action" = 'CREATED'
+            WHERE c."userId" = ${userId} AND d."fingerprint" IS DISTINCT FROM ${CUSTOMER_FINGERPRINT}`,
+        ),
+      ],
+      [
+        // Every pledge of a created customer must be one this import created.
+        "CUSTOMER_HAS_OTHER_PLEDGES",
+        await count(
+          "other pledges",
+          Prisma.sql`
+            SELECT count(*)::int AS n FROM "pledges" p
+            JOIN "customers" c ON c."id" = p."customerId"
+            WHERE c."userId" = ${userId} AND c."id" IN ${customerIds} AND p."id" NOT IN ${pledgeIds}`,
+        ),
+      ],
     ];
-    const reasons: UndoReason[] = found.filter(([, count]) => count > 0).map(([code, count]) => ({ code, count, message: UNDO_MESSAGE[code](count) }));
+    const reasons: UndoReason[] = found.filter(([, n]) => n > 0).map(([code, n]) => ({ code, count: n, message: UNDO_MESSAGE[code](n) }));
     if (reasons.length > 0) {
       throw new ImportHttpError(409, "UNDO_BLOCKED", "This import can no longer be undone.", { reasons });
     }
 
     // Restrict FK: the import's own audit rows go before their pledges. Items and alerts cascade.
-    await tx.pledgeAudit.deleteMany({ where: { pledgeId: { in: pledgeIds }, action: "IMPORTED", pledge: { customer: { userId } } } });
-    const removedPledges = await tx.pledge.deleteMany({ where: { id: { in: pledgeIds }, customer: { userId } } });
-    const removedCustomers = await tx.customer.deleteMany({ where: { id: { in: customerIds }, userId } });
+    await timed("delete audits", () =>
+      tx.$executeRaw`
+        DELETE FROM "pledge_audits" a
+        USING "pledges" p, "customers" c
+        WHERE a."pledgeId" = p."id" AND c."id" = p."customerId" AND c."userId" = ${userId}
+          AND a."action" = 'IMPORTED' AND p."id" IN ${pledgeIds}`,
+    );
+    const removedPledges = await timed("delete pledges", () =>
+      tx.$executeRaw`
+        DELETE FROM "pledges" p
+        USING "customers" c
+        WHERE c."id" = p."customerId" AND c."userId" = ${userId} AND p."id" IN ${pledgeIds}`,
+    );
+    const removedCustomers = await timed("delete customers", () =>
+      tx.$executeRaw`DELETE FROM "customers" c WHERE c."userId" = ${userId} AND c."id" IN ${customerIds}`,
+    );
 
     // A created item type goes only if no pledge item of the shop still uses its label.
-    const types = await tx.pledgeItemType.findMany({ where: { id: { in: recordedTypes }, userId, isDefault: false }, select: { id: true, label: true } });
+    const typeRecords = await tx.importedRecord.findMany({ where: { importId, entityType: "ITEM_TYPE", action: "CREATED" }, select: { entityId: true } });
+    const types = await tx.pledgeItemType.findMany({
+      where: { id: { in: typeRecords.map((record) => record.entityId) }, userId, isDefault: false },
+      select: { id: true, label: true },
+    });
     const used = await tx.pledgeItem.findMany({
       where: { itemType: { in: types.map((type) => type.label) }, pledge: { customer: { userId } } },
       select: { itemType: true },
@@ -663,11 +677,13 @@ export async function undoImport(userId: string, importId: string, now = new Dat
     const removedTypes = await tx.pledgeItemType.deleteMany({ where: { id: { in: free }, userId, isDefault: false } });
 
     // A FAILED import still holds its staged data.
-    await deleteStagedData(tx, importId);
-    await tx.import.updateMany({
-      where: { id: importId, userId },
-      data: { status: "UNDONE", undoneAt: now, lastActivityAt: now, fileAnswers: Prisma.DbNull },
+    await timed("finish", async () => {
+      await deleteStagedData(tx, importId);
+      await tx.import.updateMany({
+        where: { id: importId, userId },
+        data: { status: "UNDONE", undoneAt: now, lastActivityAt: now, fileAnswers: Prisma.DbNull },
+      });
     });
-    return { pledges: removedPledges.count, customers: removedCustomers.count, itemTypes: removedTypes.count, itemTypesKept: types.length - free.length };
+    return { pledges: removedPledges, customers: removedCustomers, itemTypes: removedTypes.count, itemTypesKept: types.length - free.length };
   }, COMMIT_TX);
 }

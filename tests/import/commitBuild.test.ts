@@ -1,11 +1,11 @@
-// What the commit writes for one staged customer or pledge, and the
-// fingerprint undo compares. Pure: no database. Also run under
-// TZ=Asia/Kolkata: no date may move with the machine's timezone.
+// What the commit writes for one staged customer or pledge. Pure: no
+// database. Also run under TZ=Asia/Kolkata: no date may move with the
+// machine's timezone. (The fingerprint undo compares is computed by the
+// database and is tested in tests/import/commit.db.test.ts.)
 
 import { describe, expect, it } from "vitest";
 import { Prisma } from "@prisma/client";
 import { CommitDataError, buildCustomer, buildPledge } from "../../lib/import/commit/build";
-import { customerFingerprint, pledgeFingerprint } from "../../lib/import/commit/fingerprint";
 import { CALCULATION_VERSION } from "../../lib/pledgeConstants";
 import { metalContent } from "../../lib/weights";
 
@@ -121,69 +121,5 @@ describe("buildPledge", () => {
     expect(() => buildPledge(pledge(), [])).toThrow(CommitDataError);
     expect(() => buildPledge(pledge({ customerId: "someone-else" }), [item()])).toThrow(CommitDataError);
     expect(() => buildPledge(null, [item()])).toThrow(CommitDataError);
-  });
-});
-
-describe("fingerprints", () => {
-  const customer = {
-    name: "Ramesh Barde",
-    region: "Khargone",
-    address: "Bus Stand",
-    mobile: null,
-    gender: null,
-    aadharNo: null,
-    remark: null,
-    idProofImg: null,
-    customerImg: null,
-    isPinned: false,
-    isPortalBlocked: false,
-    deletedAt: null,
-  };
-
-  it("customer: the same values give the same hash; blank and missing text are the same", () => {
-    expect(customerFingerprint(customer)).toBe(customerFingerprint({ ...customer, mobile: "", remark: "" }));
-    expect(customerFingerprint(customer)).toMatch(/^[0-9a-f]{64}$/);
-  });
-
-  it("customer: every owner-editable value changes the hash", () => {
-    const base = customerFingerprint(customer);
-    const edits: Partial<typeof customer>[] = [
-      { name: "Ramesh Barde Jr" },
-      { region: "Sanawad" },
-      { address: "Main Road" },
-      { mobile: "9876543210" } as never,
-      { remark: "note" } as never,
-      { isPinned: true },
-      { isPortalBlocked: true },
-      { deletedAt: new Date("2026-01-01T00:00:00Z") } as never,
-    ];
-    for (const edit of edits) expect(customerFingerprint({ ...customer, ...edit })).not.toBe(base);
-  });
-
-  it("pledge: what is written and what is read back hash the same, whatever the Decimal's scale", () => {
-    const built = buildPledge(pledge({ status: "RELEASED", releaseDate: "2024-09-01" }), [item(), item({ metalType: "SILVER" })]);
-    const written = pledgeFingerprint({ ...built, customerId: "c1", totalInterest: null, receivableAmount: null });
-    // As Postgres returns them: fixed scale.
-    const readBack = pledgeFingerprint({
-      ...built,
-      customerId: "c1",
-      totalInterest: null,
-      receivableAmount: null,
-      loanAmount: new Prisma.Decimal("5000.50"),
-      interestRate: new Prisma.Decimal("24.00"),
-      items: built.items.map((i) => ({ ...i, grossWeight: new Prisma.Decimal(i.grossWeight.toFixed(3)), purity: new Prisma.Decimal(i.purity.toFixed(2)) })),
-    });
-    expect(readBack).toBe(written);
-  });
-
-  it("pledge: a release, another customer or a changed item changes the hash", () => {
-    const built = buildPledge(pledge(), [item()]);
-    const values = { ...built, customerId: "c1", totalInterest: null, receivableAmount: null };
-    const base = pledgeFingerprint(values);
-    expect(pledgeFingerprint({ ...values, status: "RELEASED", releaseDate: new Date("2025-01-01") })).not.toBe(base);
-    expect(pledgeFingerprint({ ...values, receivableAmount: "5600" })).not.toBe(base);
-    expect(pledgeFingerprint({ ...values, customerId: "c2" })).not.toBe(base);
-    expect(pledgeFingerprint({ ...values, items: [{ ...values.items[0]!, quantity: 2 }] })).not.toBe(base);
-    expect(pledgeFingerprint({ ...values, items: [] })).not.toBe(base);
   });
 });

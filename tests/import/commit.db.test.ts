@@ -1,0 +1,692 @@
+// Commit, resume, undo and the pledge-delete change against the import-dev
+// database: real routes, real Prisma, real transactions. Only Clerk's auth()
+// is mocked; the AI is not configured, so nothing leaves the machine.
+//
+// Opt-in: skipped unless IMPORT_DB_TESTS=1.
+//   IMPORT_DB_TESTS=1 npx vitest run tests/import/commit.db.test.ts
+// Guarded twice: assertDbTarget refuses anything but a dev host, and this file
+// refuses anything but the import-dev branch. Every row hangs off throwaway
+// `imptest_` users, deleted at the end. Fixtures are made-up people, and the
+// sample file from samples/ (never a real ledger).
+//
+// One test runs the real evaluate-risk route. That job works on the whole
+// book, so it also refreshes the cached risk columns of the other (dev copy)
+// pledges on import-dev, exactly as its nightly run does.
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { Prisma, type PrismaClient } from "@prisma/client";
+import type { FieldKey } from "../../lib/import/ai/fields";
+import { metalContent } from "../../lib/weights";
+
+const RUN = process.env.IMPORT_DB_TESTS === "1";
+const IMPORT_DEV_ENDPOINT = "ep-wandering-rain-azjspi5o";
+const CRON_SECRET = "import-db-test-cron-secret-0123456789abcdef";
+
+const session = vi.hoisted(() => ({ clerkUserId: null as string | null }));
+vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: session.clerkUserId }) }));
+
+type Reply = { status: number; body: Record<string, unknown> };
+type Shop = { id: string; clerkUserId: string };
+type Values = Record<string, unknown>;
+type Staged = { id: string; kind: string; rowNumber: number; customerRef: string | null; pledgeRef: string | null; data: { values: Values; link?: { customerId: string } | null } };
+
+let prisma: PrismaClient;
+let h: typeof import("./api/harness");
+let service: typeof import("../../lib/import/commit/service");
+let store: typeof import("../../lib/import/commit/store");
+let app: {
+  pledge: typeof import("../../app/api/customers/[customerId]/pledges/[pledgeId]/route");
+  payments: typeof import("../../app/api/customers/[customerId]/pledges/[pledgeId]/transactions/route");
+  customer: typeof import("../../app/api/customers/[customerId]/route");
+  list: typeof import("../../app/api/pledgeList/route");
+  reports: typeof import("../../app/api/reports/pledges/route");
+  summary: typeof import("../../app/api/customers/[customerId]/financial-summary/route");
+  risk: typeof import("../../app/api/cron/evaluate-risk/route");
+};
+
+const RUN_TAG = `imptest_${Date.now().toString(36)}`;
+const users: Shop[] = [];
+
+async function shop(tag: string): Promise<Shop> {
+  const clerkUserId = `${RUN_TAG}_${tag}`;
+  const user = await prisma.user.create({
+    data: { clerkUserId, username: clerkUserId, subscriptionStatus: "active", subscriptionEndDate: new Date("2099-01-01T00:00:00Z") },
+    select: { id: true, clerkUserId: true },
+  });
+  users.push(user);
+  session.clerkUserId = user.clerkUserId;
+  return user;
+}
+
+const reply = async (response: Response): Promise<Reply> => ({ status: response.status, body: (await response.json()) as Record<string, unknown> });
+const jsonRequest = (method: string, body: unknown) =>
+  new Request("http://test/x", { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const dec = (value: unknown) => new Prisma.Decimal(String(value));
+const istDay = (value: Date) => value.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
+// A ledger with a release date, a status and a sale price next to the harness's columns.
+const HEAD = () => [...h.HEADERS, "Released", "Status", "Sale"];
+const FIELDS = (): Partial<Record<FieldKey, string>> => ({
+  ...h.COLUMNS,
+  "pledge.releaseDate": "Released",
+  "pledge.status": "Status",
+  "pledge.salePrice": "Sale",
+});
+const row = (over: Record<string, string> = {}) => [...h.line(over), over.Released ?? "", over.Status ?? "", over.Sale ?? ""];
+
+/** Uploads the rows and confirms the mapping: IN_REVIEW. */
+async function review(lines: string[][]): Promise<string> {
+  const uploaded = await h.api.upload(h.csv(lines, HEAD()));
+  if (uploaded.status !== 201) throw new Error(`upload failed: ${uploaded.status}`);
+  const id = String(uploaded.body.importId);
+  const confirmed = await h.api.confirm(id, "ROW_PER_PLEDGE", FIELDS());
+  if (confirmed.status !== 200) throw new Error(`confirm failed: ${confirmed.status} ${String(confirmed.body.code)}`);
+  return id;
+}
+
+/** Chunks until done. Returns the last reply and how long each chunk took. */
+async function chunks(id: string): Promise<{ last: Reply; ms: number[] }> {
+  const ms: number[] = [];
+  for (let n = 0; n < 200; n += 1) {
+    const t = performance.now();
+    const last = await h.api.chunk(id);
+    ms.push(performance.now() - t);
+    if (last.status !== 200 || last.body.done === true) return { last, ms };
+  }
+  throw new Error("commit did not finish");
+}
+
+async function commit(id: string): Promise<Reply> {
+  const started = await h.api.commit(id);
+  if (started.status !== 200) throw new Error(`start failed: ${started.status} ${String(started.body.code)}`);
+  const { last } = await chunks(id);
+  if (last.status !== 200) throw new Error(`chunk failed: ${last.status} ${String(last.body.code)}`);
+  return last;
+}
+
+/** What a shop holds in the real tables. */
+async function holdings(user: Shop) {
+  const [customers, pledges, items, audits, types, cash, payments] = await Promise.all([
+    prisma.customer.count({ where: { userId: user.id } }),
+    prisma.pledge.count({ where: { customer: { userId: user.id } } }),
+    prisma.pledgeItem.count({ where: { pledge: { customer: { userId: user.id } } } }),
+    prisma.pledgeAudit.count({ where: { pledge: { customer: { userId: user.id } } } }),
+    prisma.pledgeItemType.count({ where: { userId: user.id } }),
+    prisma.cashEntry.count({ where: { userId: user.id } }),
+    prisma.transaction.count({ where: { pledge: { customer: { userId: user.id } } } }),
+  ]);
+  return { customers, pledges, items, audits, types, cash, payments };
+}
+
+const pledgeCtx = (customerId: string, pledgeId: string) => ({ params: Promise.resolve({ customerId, pledgeId }) });
+const undoCodes = (r: Reply) => (r.body.reasons as { code: string }[]).map((reason) => reason.code).sort();
+
+describe.skipIf(!RUN)("import commit against import-dev", () => {
+  beforeAll(async () => {
+    await import("dotenv/config");
+    const { assertDbTarget } = await import("@/lib/dbGuard");
+    assertDbTarget(process.env.DATABASE_URL, "tests/import/commit.db.test.ts");
+    const host = new URL(process.env.DATABASE_URL ?? "").hostname;
+    if (!host.startsWith(IMPORT_DEV_ENDPOINT)) throw new Error("import DB tests run only on the import-dev branch");
+
+    vi.stubEnv("IMPORT_FEATURE_ENABLED", "true");
+    vi.stubEnv("AI_BASE_URL", "");
+    vi.stubEnv("AI_API_KEY", "");
+    vi.stubEnv("AI_MODEL", "");
+    vi.stubEnv("CRON_SECRET", CRON_SECRET);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    prisma = (await import("@/lib/prisma")).prisma;
+    h = await import("./api/harness");
+    service = await import("../../lib/import/commit/service");
+    store = await import("../../lib/import/commit/store");
+    app = {
+      pledge: await import("../../app/api/customers/[customerId]/pledges/[pledgeId]/route"),
+      payments: await import("../../app/api/customers/[customerId]/pledges/[pledgeId]/transactions/route"),
+      customer: await import("../../app/api/customers/[customerId]/route"),
+      list: await import("../../app/api/pledgeList/route"),
+      reports: await import("../../app/api/reports/pledges/route"),
+      summary: await import("../../app/api/customers/[customerId]/financial-summary/route"),
+      risk: await import("../../app/api/cron/evaluate-risk/route"),
+    };
+  }, 60_000);
+
+  afterAll(async () => {
+    if (!prisma) return;
+    const ids = users.map((user) => user.id);
+    // Audit rows are Restrict-protected: they go before the users' pledges can cascade.
+    await prisma.pledgeAudit.deleteMany({ where: { pledge: { customer: { userId: { in: ids } } } } });
+    await prisma.user.deleteMany({ where: { id: { in: ids } } });
+    vi.unstubAllEnvs();
+  }, 120_000);
+
+  it("a sample file, committed whole: counts, exact values, dates, audits, and nothing in the cash book", async () => {
+    const owner = await shop("sample");
+    const fileName = "1_php_ledger_export.csv";
+    const samples = path.resolve(__dirname, "../../samples");
+    const key = JSON.parse(readFileSync(path.join(samples, "expected", fileName.replace(/\.\w+$/, ".json")), "utf8")) as {
+      layout: string;
+      fields: Partial<Record<FieldKey, string | null>>;
+    };
+    const uploaded = await h.api.upload(new Uint8Array(readFileSync(path.join(samples, fileName))), fileName);
+    expect(uploaded.status).toBe(201);
+    const id = String(uploaded.body.importId);
+    let stage = (await h.api.confirm(id, key.layout, key.fields)).body;
+
+    // The owner's fixture answers (tests/import/stage/samples.stage.test.ts), given through the API.
+    const gold = /ring|tops|टॉप्स|एरिंग|अंगूठी|मंगलसूत्र|mani|hasli|हंसली/i;
+    const answers: Record<string, unknown> = {
+      region: { mode: "ONE", value: "Nepanagar" },
+      address: { mode: "USE_REGION" },
+      rateUnit: "MONTHLY",
+      compounding: { allowCompounding: false, compoundingDuration: "YEARLY" },
+      singleWeight: true,
+      purity: { mode: "DEFAULT", gold: "91.6", silver: "80" },
+      duration: "PERIODS",
+      invalidMobiles: true,
+    };
+    type Question = {
+      id: string;
+      itemRows?: { key: string; text: string; needsMetal: boolean; needsType: boolean; suggestedType?: string }[];
+      peopleRows?: { subject: string; differs: string }[];
+    };
+    /** Answers the review tables that are open, the way the fixture does. */
+    const answerTables = async (first: Record<string, unknown> = {}) => {
+      const metalByType: Record<string, string> = {};
+      const itemTypes: Record<string, unknown> = {};
+      const samePerson: Record<string, boolean> = {};
+      for (const question of stage.openQuestions as Question[]) {
+        for (const line of question.itemRows ?? []) {
+          if (line.needsMetal) metalByType[line.key] = gold.test(line.key + line.text) ? "GOLD" : "SILVER";
+          if (line.needsType) itemTypes[line.key] = line.suggestedType ? { action: "MAP", label: line.suggestedType } : { action: "CREATE", label: line.text };
+        }
+        for (const line of question.peopleRows ?? []) if (line.differs !== "existing") samePerson[line.subject] = true;
+      }
+      stage = (await h.api.answers(id, { ...first, metalByType, itemTypes, samePerson })).body;
+    };
+    await answerTables(answers);
+    expect(stage.openQuestions).toEqual([]);
+
+    // The rows that still carry an error are excluded, as the owner would: broken pledges first, then broken
+    // customers. An exclusion can re-open a review-table line (its anchor row is gone); it is answered again.
+    for (let round = 0; round < 80 && (stage.blockers as { blocked: boolean }).blocked; round += 1) {
+      if ((stage.openQuestions as Question[]).length > 0) {
+        const open = (stage.openQuestions as Question[]).map((question) => question.id).join();
+        await answerTables();
+        if ((stage.openQuestions as Question[]).map((question) => question.id).join() === open) break;
+        continue;
+      }
+      let first: { data: { rowRef: string } } | undefined;
+      for (const kind of ["PLEDGE", "CUSTOMER"]) {
+        const broken = (await h.api.read(id, `?kind=${kind}&filter=problems&pageSize=1`)).body.rows as { rows: { data: { rowRef: string } }[] };
+        first ??= broken.rows[0];
+      }
+      if (!first) break;
+      stage = (await h.api.exclude(id, { action: "exclude", rowRef: first.data.rowRef })).body;
+    }
+    if ((stage.blockers as { blocked: boolean }).blocked) {
+      // Numbers and question ids only.
+      console.log("[sample still blocked]", JSON.stringify(stage.blockers), (stage.openQuestions as Question[]).map((question) => question.id));
+    }
+    expect(stage.blockers).toMatchObject({ blocked: false });
+
+    const started = await h.api.commit(id);
+    expect(started.status).toBe(200);
+    // Start staged the import again; these are the rows the chunks read.
+    const staged = (await prisma.importRow.findMany({ where: { importId: id }, orderBy: [{ rowNumber: "asc" }, { id: "asc" }] })) as unknown as Staged[];
+    const of = (kind: string) => staged.filter((entry) => entry.kind === kind);
+    const total = started.body.total as { customers: number; pledges: number; items: number };
+    expect(total).toEqual({ customers: of("CUSTOMER").length, pledges: of("PLEDGE").length, items: of("ITEM").length });
+    expect(total.pledges).toBeGreaterThan(30);
+
+    const { last } = await chunks(id);
+    expect(last).toMatchObject({ status: 200, body: { status: "COMMITTED", done: true } });
+
+    // Counts in the real tables equal the staged counts.
+    const have = await holdings(owner);
+    expect(have).toMatchObject({ customers: total.customers, pledges: total.pledges, items: total.items, audits: total.pledges, cash: 0, payments: 0 });
+    const newTypes = ((await prisma.import.findUnique({ where: { id } }))?.staged as { stage: { newItemTypes: string[] } }).stage.newItemTypes;
+    expect(have.types).toBe(newTypes.length);
+    expect(newTypes.length).toBeGreaterThan(0);
+
+    const records = await prisma.importedRecord.findMany({ where: { importId: id } });
+    const entityOf = new Map(records.map((record) => [`${record.entityType}:${record.importRowId}`, record.entityId]));
+    expect(records.filter((record) => record.entityType !== "ITEM_TYPE")).toHaveLength(total.customers + total.pledges);
+    expect(records.every((record) => record.entityType === "ITEM_TYPE" || /^[0-9a-f]{64}$/.test(record.fingerprint ?? ""))).toBe(true);
+
+    // Every pledge: amounts, rate, weights and purity equal the staged text exactly; dates are the file's days in IST.
+    const pledges = await prisma.pledge.findMany({
+      where: { customer: { userId: owner.id } },
+      include: { items: { orderBy: { createdAt: "asc" } }, pledgeAudits: true, customer: true },
+    });
+    const pledgeById = new Map(pledges.map((pledge) => [pledge.id, pledge]));
+    const firstDay = new Map<string, string>();
+    let released = 0;
+    for (const stagedPledge of of("PLEDGE")) {
+      const v = stagedPledge.data.values;
+      const pledge = pledgeById.get(entityOf.get(`PLEDGE:${stagedPledge.id}`) ?? "");
+      if (!pledge) throw new Error("a staged pledge has no real pledge");
+      expect(pledge.loanAmount.equals(dec(v.loanAmount))).toBe(true);
+      expect(pledge.interestRate.equals(dec(v.interestRate))).toBe(true);
+      expect(pledge.compoundingDuration).toBe(v.compoundingDuration);
+      expect(pledge.allowCompounding).toBe(false);
+      expect(pledge.status).toBe(v.status);
+      expect(pledge.calculationVersion).toBe(1);
+      expect(pledge.durationMonths === null ? null : pledge.durationMonths.toString()).toBe(v.durationMonths == null ? null : dec(v.durationMonths).toString());
+      // Dates: midnight UTC of the day in the file, i.e. that same day in India; createdAt is backdated to it.
+      expect(pledge.pledgeDate.toISOString()).toBe(`${String(v.pledgeDate)}T00:00:00.000Z`);
+      expect(istDay(pledge.pledgeDate)).toBe(v.pledgeDate);
+      expect(pledge.createdAt.getTime()).toBe(pledge.pledgeDate.getTime());
+      // Nothing was calculated: release figures and the risk cache are empty.
+      expect([pledge.totalInterest, pledge.receivableAmount, pledge.salePrice, pledge.lastEvaluatedAt, pledge.lastAmountOwed]).toEqual([null, null, null, null, null]);
+      if (v.status === "RELEASED") {
+        released += 1;
+        expect(istDay(pledge.releaseDate as Date)).toBe(v.releaseDate);
+      } else expect(pledge.releaseDate).toBeNull();
+
+      const stagedItems = of("ITEM").filter((item) => item.pledgeRef === stagedPledge.pledgeRef && item.customerRef === stagedPledge.customerRef);
+      expect(pledge.items).toHaveLength(stagedItems.length);
+      let goldSum = new Prisma.Decimal(0);
+      let silverSum = new Prisma.Decimal(0);
+      stagedItems.forEach((stagedItem, index) => {
+        const iv = stagedItem.data.values;
+        const item = pledge.items[index];
+        if (!item) throw new Error("missing item");
+        expect(item.grossWeight.equals(dec(iv.grossWeight))).toBe(true);
+        expect(item.netWeight.equals(dec(iv.netWeight))).toBe(true);
+        expect(item.purity.equals(dec(iv.purity))).toBe(true);
+        expect(item.metalType).toBe(iv.metalType);
+        expect(item.itemType.toLowerCase()).toBe(String(iv.itemType).toLowerCase());
+        const metal = new Prisma.Decimal(metalContent(iv.netWeight, iv.purity).toFixed(3));
+        expect(item.netWeightOfMetal.equals(metal)).toBe(true);
+        expect(item.createdAt.getTime()).toBe(pledge.pledgeDate.getTime() + index);
+        if (iv.metalType === "GOLD") goldSum = goldSum.plus(metal);
+        else silverSum = silverSum.plus(metal);
+      });
+      expect(pledge.netWeightOfGold.equals(goldSum)).toBe(true);
+      expect(pledge.netWeightOfSilver.equals(silverSum)).toBe(true);
+
+      // Exactly one audit, IMPORTED, with the values the pledge was created with.
+      expect(pledge.pledgeAudits).toHaveLength(1);
+      const audit = pledge.pledgeAudits[0];
+      expect(audit).toMatchObject({ action: "IMPORTED", allowCompounding: false, calculationVersion: 1, totalInterest: null, receivableAmount: null, goldPricePerGram: null, marketValueAtRelease: null, ltvAtRelease: null });
+      expect(audit?.principal.equals(pledge.loanAmount)).toBe(true);
+      expect(audit?.interestRate.equals(pledge.interestRate)).toBe(true);
+      expect(audit?.netWeightOfGold.equals(pledge.netWeightOfGold)).toBe(true);
+
+      const ref = String(stagedPledge.customerRef);
+      const day = String(v.pledgeDate);
+      if (!firstDay.has(ref) || day < String(firstDay.get(ref))) firstDay.set(ref, day);
+    }
+    expect(released).toBeGreaterThan(0);
+
+    // Every created customer: the staged details, backdated to their earliest imported pledge.
+    const customers = new Map((await prisma.customer.findMany({ where: { userId: owner.id } })).map((customer) => [customer.id, customer]));
+    for (const stagedCustomer of of("CUSTOMER")) {
+      const v = stagedCustomer.data.values;
+      const customer = customers.get(entityOf.get(`CUSTOMER:${stagedCustomer.id}`) ?? "");
+      if (!customer) throw new Error("a staged customer has no real customer");
+      expect([customer.name, customer.region, customer.address]).toEqual([v.name, v.region, v.address]);
+      expect(customer.mobile).toBe(v.mobile ?? null);
+      expect(istDay(customer.createdAt)).toBe(firstDay.get(String(stagedCustomer.customerRef)));
+    }
+
+    // Finished: the summary is saved and everything that held file contents is gone.
+    const done = await prisma.import.findUnique({ where: { id } });
+    expect(done).toMatchObject({ status: "COMMITTED", error: null, fileAnswers: null });
+    expect(done?.committedAt).toBeInstanceOf(Date);
+    expect(done?.counts).toEqual({
+      customersCreated: total.customers,
+      customersLinked: 0,
+      pledges: total.pledges,
+      items: total.items,
+      itemTypesCreated: newTypes.length,
+      rowsExcluded: (stage.excludedRows as number) ?? 0,
+    });
+    expect(last.body.counts).toEqual(done?.counts);
+    expect(await prisma.importRow.count({ where: { importId: id } })).toBe(0);
+    expect(await prisma.importRowChange.count({ where: { importId: id } })).toBe(0);
+    expect(await prisma.importSource.count({ where: { importId: id } })).toBe(0);
+    // A chunk after the end changes nothing.
+    expect(await h.api.chunk(id)).toMatchObject({ status: 200, body: { done: true, status: "COMMITTED" } });
+    expect(await holdings(owner)).toEqual(have);
+
+    // The app's own pledge list shows them, newest pledge date first.
+    const listed = await reply(await app.list.GET(new NextRequest("http://test/api/pledgeList?take=100")));
+    expect(listed.status).toBe(200);
+    expect(listed.body.total).toBe(total.pledges);
+    const rows = listed.body.pledges as { id: string; pledgeDate: string; status: string; loanAmount: number }[];
+    expect(rows).toHaveLength(Math.min(100, total.pledges));
+    expect(rows.every((entry) => pledgeById.has(entry.id))).toBe(true);
+    expect(rows.map((entry) => entry.pledgeDate)).toEqual([...rows.map((entry) => entry.pledgeDate)].sort().reverse());
+    const releasedOnly = await reply(await app.list.GET(new NextRequest("http://test/api/pledgeList?status=RELEASED&take=100")));
+    expect(releasedOnly.body.total).toBe(released);
+
+    // A RELEASED pledge with no RELEASED audit row: the existing screens answer, with empty release figures.
+    const closed = pledges.find((pledge) => pledge.status === "RELEASED");
+    if (!closed) throw new Error("no released pledge");
+    const detail = await reply(await app.pledge.GET(new Request("http://test/x"), pledgeCtx(closed.customerId, closed.id)));
+    expect(detail).toMatchObject({ status: 200, body: { closingAudit: null, pledge: { status: "RELEASED", receivableAmount: null, totalInterest: null } } });
+    const report = await reply(await app.reports.GET(new NextRequest("http://test/api/reports/pledges?status=released")));
+    expect(report.status).toBe(200);
+    expect((report.body.rows as unknown[]).length).toBe(released);
+    const summary = await app.summary.GET(new Request("http://test/x"), { params: Promise.resolve({ customerId: closed.customerId }) });
+    expect(summary.status).toBe(200);
+  }, 300_000);
+
+  it("double start: one wins, the other is refused; two chunks at once write nothing twice", async () => {
+    const owner = await shop("double");
+    const id = await review([row(), row({ No: "A-102", Name: "Lata Kushwaha" }), row({ No: "A-103", Name: "Gita Solanki" })]);
+    const starts = await Promise.all([h.api.commit(id), h.api.commit(id)]);
+    expect(starts.map((entry) => entry.status).sort()).toEqual([200, 409]);
+
+    const both = await Promise.all([h.api.chunk(id), h.api.chunk(id)]);
+    expect(both.map((entry) => entry.status)).toEqual([200, 200]);
+    expect(both.every((entry) => entry.body.done === true)).toBe(true);
+    expect(await holdings(owner)).toMatchObject({ customers: 3, pledges: 3, items: 3, audits: 3 });
+    expect(await prisma.importedRecord.count({ where: { importId: id } })).toBe(6);
+  }, 120_000);
+
+  it("a failure part-way, then resume: exactly one of everything", async () => {
+    const owner = await shop("resume");
+    const existing = await prisma.customer.create({ data: { userId: owner.id, name: "Gita Solanki", region: "Khargone", address: "Old Road" } });
+    const id = await review([
+      row(),
+      row({ No: "A-102", Name: "Lata Kushwaha" }),
+      row({ No: "A-103", Name: "Mohan Verma" }),
+      row({ No: "A-104", Name: "Gita Solanki" }),
+      row({ No: "A-105", Name: "Sunil Yadav" }),
+    ]);
+    // Row 5's name matches the existing customer: the owner links it.
+    const linked = await h.api.answers(id, { existingCustomers: { "customer:5": { action: "LINK", customerId: existing.id } } });
+    expect(linked.body.blockers).toMatchObject({ blocked: false });
+    expect((await h.api.commit(id)).status).toBe(200);
+
+    const small = { pledges: 2, customers: 2 };
+    expect(await service.runChunk(owner.id, id, small)).toMatchObject({ done: false, progress: { pledges: { done: 2, total: 5 } } });
+
+    // The linked customer disappears before the chunk that needs it.
+    await prisma.customer.update({ where: { id: existing.id }, data: { deletedAt: new Date() } });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failed = await h.api.chunk(id);
+    expect(failed).toEqual({ status: 500, body: { error: "The import stopped. Nothing was lost.", code: "COMMIT_FAILED", reason: "LINKED_CUSTOMER_GONE" } });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/Gita|Solanki/);
+    log.mockRestore();
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "FAILED", error: store.FAILURE_MESSAGE.LINKED_CUSTOMER_GONE });
+    // The failed chunk rolled back whole: still the two pledges of the first chunk.
+    expect(await holdings(owner)).toMatchObject({ pledges: 2, items: 2, audits: 2 });
+    // A failed import can be neither chunked nor edited.
+    expect(await h.api.chunk(id)).toMatchObject({ status: 409, body: { code: "NOT_COMMITTING" } });
+    expect((await h.api.edit(id, { rowRef: "pledge:2", field: "pledge.loanAmount", value: "1" })).status).toBe(409);
+
+    await prisma.customer.update({ where: { id: existing.id }, data: { deletedAt: null } });
+    expect(await h.api.resume(id)).toEqual({ status: 200, body: { status: "COMMITTING" } });
+    const { last } = await chunks(id);
+    expect(last).toMatchObject({ status: 200, body: { done: true, counts: { customersCreated: 4, customersLinked: 1, pledges: 5, items: 5 } } });
+
+    // Exactly one of each: 4 new customers + the linked one, 5 pledges, one record per staged row.
+    expect(await holdings(owner)).toMatchObject({ customers: 5, pledges: 5, items: 5, audits: 5, cash: 0, payments: 0 });
+    const records = await prisma.importedRecord.findMany({ where: { importId: id } });
+    expect(records).toHaveLength(10);
+    expect(new Set(records.map((record) => `${record.entityType}:${record.importRowId}`)).size).toBe(10);
+    expect(new Set(records.map((record) => record.entityId)).size).toBe(10);
+    // The linked customer got its pledge and was not written.
+    const after = await prisma.customer.findUnique({ where: { id: existing.id }, include: { pledges: true } });
+    expect(after).toMatchObject({ name: "Gita Solanki", address: "Old Road", createdAt: existing.createdAt });
+    expect(after?.pledges).toHaveLength(1);
+  }, 180_000);
+
+  it("undo removes exactly what the import created and keeps linked customers", async () => {
+    const owner = await shop("undo");
+    const existing = await prisma.customer.create({ data: { userId: owner.id, name: "Gita Solanki", region: "Khargone", address: "Old Road" } });
+    const old = await prisma.pledge.create({
+      data: {
+        customerId: existing.id,
+        pledgeDate: new Date("2025-01-10"),
+        loanAmount: "9000",
+        interestRate: "24",
+        compoundingDuration: "YEARLY",
+        status: "ACTIVE",
+        items: { create: [{ itemType: "Ring", metalType: "GOLD", grossWeight: "5", netWeight: "4", purity: "91.6", netWeightOfMetal: "3.664" }] },
+      },
+    });
+    const id = await review([
+      row({ Item: "Kamarbandh" }),
+      row({ No: "A-102", Name: "Lata Kushwaha", Item: "Nath" }),
+      row({ No: "A-103", Name: "Gita Solanki" }),
+      row({ No: "A-104", Name: "Mohan Verma", Released: "2026-06-01" }),
+    ]);
+    const answered = await h.api.answers(id, {
+      existingCustomers: { "customer:4": { action: "LINK", customerId: existing.id } },
+      itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" }, nath: { action: "CREATE", label: "Nath" } },
+    });
+    expect(answered.body.blockers).toMatchObject({ blocked: false });
+    const before = await holdings(owner);
+    expect(before).toMatchObject({ customers: 1, pledges: 1, items: 1, audits: 0, types: 0 });
+
+    const done = await commit(id);
+    expect(done.body.counts).toMatchObject({ customersCreated: 3, customersLinked: 1, pledges: 4, itemTypesCreated: 2 });
+    expect(await holdings(owner)).toMatchObject({ customers: 4, pledges: 5, items: 5, audits: 4, types: 2 });
+    // One of the new types is now also used by a pledge the import did not create.
+    await prisma.pledgeItem.create({ data: { pledgeId: old.id, itemType: "Kamarbandh", metalType: "SILVER", grossWeight: "50", netWeight: "45", purity: "80", netWeightOfMetal: "36" } });
+
+    const undone = await h.api.undo(id);
+    expect(undone).toEqual({ status: 200, body: { status: "UNDONE", removed: { pledges: 4, customers: 3, itemTypes: 1, itemTypesKept: 1 } } });
+
+    // Back to what the shop had, plus the item added by hand and the type it uses.
+    expect(await holdings(owner)).toEqual({ ...before, items: 2, types: 1 });
+    expect((await prisma.pledgeItemType.findMany({ where: { userId: owner.id } })).map((type) => type.label)).toEqual(["Kamarbandh"]);
+    const kept = await prisma.customer.findUnique({ where: { id: existing.id }, include: { pledges: true } });
+    expect(kept).toMatchObject({ name: "Gita Solanki", address: "Old Road", updatedAt: existing.updatedAt });
+    expect(kept?.pledges.map((pledge) => pledge.id)).toEqual([old.id]);
+    // The import stays as history, with its records.
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "UNDONE" });
+    expect((await prisma.import.findUnique({ where: { id } }))?.undoneAt).toBeInstanceOf(Date);
+    expect(await prisma.importedRecord.count({ where: { importId: id } })).toBe(10);
+    expect(await h.api.undo(id)).toMatchObject({ status: 409, body: { code: "NOT_UNDOABLE" } });
+  }, 180_000);
+
+  it("undo is refused after a payment, a release, an edit and a new pledge, and removes nothing", async () => {
+    const owner = await shop("refuse");
+    const id = await review([
+      row(),
+      row({ No: "A-102", Name: "Lata Kushwaha" }),
+      row({ No: "A-103", Name: "Mohan Verma" }),
+      row({ No: "A-104", Name: "Sunil Yadav" }),
+    ]);
+    await commit(id);
+    const have = await holdings(owner);
+    const pledges = await prisma.pledge.findMany({ where: { customer: { userId: owner.id } }, include: { customer: true } });
+    const of = (name: string) => {
+      const found = pledges.find((pledge) => pledge.customer.name === name);
+      if (!found) throw new Error(`no pledge for ${name}`);
+      return found;
+    };
+
+    // A payment, through the app's own route.
+    const paid = of("Ramesh Barde");
+    const payment = await app.payments.POST(jsonRequest("POST", { amount: "500", type: "REPAYMENT_INTEREST" }), pledgeCtx(paid.customerId, paid.id));
+    expect(payment.status).toBeLessThan(300);
+    let refused = await h.api.undo(id);
+    expect(refused).toMatchObject({ status: 409, body: { code: "UNDO_BLOCKED", error: "This import can no longer be undone." } });
+    expect(undoCodes(refused)).toEqual(["HAS_CASH_ENTRIES", "HAS_PAYMENTS"]);
+    expect(refused.body.reasons).toContainEqual({ code: "HAS_PAYMENTS", count: 1, message: "1 payment has been recorded on imported pledges." });
+
+    // A release.
+    const freed = of("Lata Kushwaha");
+    const release = await app.pledge.PATCH(jsonRequest("PATCH", { releaseDate: "2026-10-01", allowCompounding: false, compoundingDuration: "YEARLY" }), pledgeCtx(freed.customerId, freed.id));
+    expect(release.status).toBe(200);
+    refused = await h.api.undo(id);
+    expect(undoCodes(refused)).toEqual(["HAS_CASH_ENTRIES", "HAS_PAYMENTS", "PLEDGE_CHANGED", "PLEDGE_CLOSED"]);
+
+    // An edit of a created customer, and a pledge added by hand to another.
+    const edited = of("Mohan Verma");
+    const patch = await app.customer.PATCH(jsonRequest("PATCH", { address: "New Colony" }), { params: Promise.resolve({ customerId: edited.customerId }) });
+    expect(patch.status).toBe(200);
+    await prisma.pledge.create({
+      data: { customerId: of("Sunil Yadav").customerId, pledgeDate: new Date("2026-11-01"), loanAmount: "1000", interestRate: "24", compoundingDuration: "YEARLY", status: "ACTIVE" },
+    });
+    refused = await h.api.undo(id);
+    expect(undoCodes(refused)).toEqual(["CUSTOMER_CHANGED", "CUSTOMER_HAS_OTHER_PLEDGES", "HAS_CASH_ENTRIES", "HAS_PAYMENTS", "PLEDGE_CHANGED", "PLEDGE_CLOSED"]);
+    // No reason carries a name.
+    expect(JSON.stringify(refused.body)).not.toMatch(/Ramesh|Lata|Mohan|Sunil/);
+
+    // Nothing was removed, and the import is still committed.
+    expect(await holdings(owner)).toMatchObject({ customers: have.customers, pledges: have.pledges + 1, items: have.items });
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "COMMITTED", undoneAt: null });
+  }, 180_000);
+
+  it("the risk job's automatic updates do not block undo; an owner edit does", async () => {
+    const first = await shop("risk_a");
+    const freeId = await review([row(), row({ No: "A-102", Name: "Lata Kushwaha" })]);
+    await commit(freeId);
+    const second = await shop("risk_b");
+    const editedId = await review([row(), row({ No: "A-102", Name: "Lata Kushwaha" })]);
+    await commit(editedId);
+
+    // The real job, over the whole book.
+    const run = await reply(await app.risk.POST(new NextRequest("http://test/api/cron/evaluate-risk", { method: "POST", headers: { "x-cron-secret": CRON_SECRET } })));
+    expect(run.status).toBe(200);
+    expect(run.body.skipped).not.toBe(true);
+    for (const owner of [first, second]) {
+      const pledges = await prisma.pledge.findMany({ where: { customer: { userId: owner.id } } });
+      expect(pledges).toHaveLength(2);
+      // It really wrote to the imported pledges.
+      for (const pledge of pledges) {
+        expect(pledge.lastEvaluatedAt).toBeInstanceOf(Date);
+        expect(pledge.lastAmountOwed).not.toBeNull();
+      }
+    }
+
+    // Shop B: an owner edit after the job → refused, and for that reason only.
+    session.clerkUserId = second.clerkUserId;
+    const customer = await prisma.customer.findFirst({ where: { userId: second.id, name: "Lata Kushwaha" } });
+    if (!customer) throw new Error("no customer");
+    const patch = await app.customer.PATCH(jsonRequest("PATCH", { mobile: "9876543210" }), { params: Promise.resolve({ customerId: customer.id }) });
+    expect(patch.status).toBe(200);
+    const refused = await h.api.undo(editedId);
+    expect(refused.status).toBe(409);
+    expect(refused.body.reasons).toEqual([{ code: "CUSTOMER_CHANGED", count: 1, message: "1 imported customer has been changed since the import." }]);
+    expect(await holdings(second)).toMatchObject({ customers: 2, pledges: 2 });
+
+    // Shop A: only the job touched it → undo is allowed.
+    session.clerkUserId = first.clerkUserId;
+    expect(await h.api.undo(freeId)).toMatchObject({ status: 200, body: { status: "UNDONE", removed: { pledges: 2, customers: 2 } } });
+    expect(await holdings(first)).toMatchObject({ customers: 0, pledges: 0, items: 0, audits: 0 });
+  }, 300_000);
+
+  it("delete route: a pledge with only an IMPORTED audit is deletable; any other audit, or a closed pledge, is refused", async () => {
+    const owner = await shop("delete");
+    const id = await review([
+      row(),
+      row({ No: "A-102", Name: "Lata Kushwaha" }),
+      row({ No: "A-103", Name: "Mohan Verma", Released: "2026-06-01" }),
+    ]);
+    await commit(id);
+    const pledges = await prisma.pledge.findMany({ where: { customer: { userId: owner.id } }, include: { customer: true } });
+    const of = (name: string) => {
+      const found = pledges.find((pledge) => pledge.customer.name === name);
+      if (!found) throw new Error(`no pledge for ${name}`);
+      return found;
+    };
+    const remove = async (pledge: { id: string; customerId: string }) =>
+      reply(await app.pledge.DELETE(new Request("http://test/x", { method: "DELETE" }), pledgeCtx(pledge.customerId, pledge.id)));
+
+    // Another shop cannot delete it.
+    await shop("delete_other");
+    expect((await remove(of("Ramesh Barde"))).status).toBe(404);
+    session.clerkUserId = owner.clerkUserId;
+
+    // Any other audit row still blocks, and the IMPORTED row stays with it.
+    const guarded = of("Lata Kushwaha");
+    const extra = await prisma.pledgeAudit.create({
+      data: { pledgeId: guarded.id, action: "RECALCULATED", principal: "5000", interestRate: "24", allowCompounding: true, compoundingDuration: "YEARLY", calculationVersion: 1, netWeightOfGold: "0", netWeightOfSilver: "0" },
+    });
+    expect(await remove(guarded)).toMatchObject({ status: 400, body: { error: "AUDIT_RECORDS_EXIST", auditCount: 1 } });
+    expect(await prisma.pledgeAudit.count({ where: { pledgeId: guarded.id } })).toBe(2);
+    // An imported RELEASED pledge is closed: refused as any released pledge.
+    expect((await remove(of("Mohan Verma"))).status).toBe(400);
+
+    // Only an IMPORTED audit: deleted like a freshly created pledge, with its audit row and items.
+    const plain = of("Ramesh Barde");
+    expect(await remove(plain)).toEqual({ status: 200, body: { success: true } });
+    expect(await prisma.pledge.count({ where: { id: plain.id } })).toBe(0);
+    expect(await prisma.pledgeAudit.count({ where: { pledgeId: plain.id } })).toBe(0);
+    expect(await prisma.pledgeItem.count({ where: { pledgeId: plain.id } })).toBe(0);
+    expect(await holdings(owner)).toMatchObject({ pledges: 2, cash: 0 });
+
+    // Undo skips the pledge that is already gone, and removes the rest once the extra audit is not there.
+    expect(undoCodes(await h.api.undo(id))).toEqual(["PLEDGE_CLOSED"]);
+    await prisma.pledgeAudit.delete({ where: { id: extra.id } });
+    expect(await h.api.undo(id)).toMatchObject({ status: 200, body: { removed: { pledges: 2, customers: 3 } } });
+    expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0, audits: 0 });
+  }, 180_000);
+
+  it("another shop cannot chunk, resume or undo a committed import, in the real database", async () => {
+    const owner = await shop("tenant");
+    const id = await review([row()]);
+    await commit(id);
+    const have = await holdings(owner);
+    await shop("tenant_other");
+    for (const call of [h.api.commit, h.api.chunk, h.api.resume, h.api.undo]) {
+      expect(await call(id)).toEqual({ status: 404, body: { error: "Not Found", code: "NOT_FOUND" } });
+    }
+    expect(await holdings(owner)).toEqual(have);
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "COMMITTED" });
+  }, 120_000);
+
+  it("2,000 pledges: every chunk finishes well inside the function limit", async () => {
+    const owner = await shop("big");
+    const towns = ["Khargone", "Sanawad", "Barwaha", "Kasrawad"];
+    const lines = Array.from({ length: 2000 }, (_, i) =>
+      row({
+        No: `B-${i + 1}`,
+        Name: `Person ${i % 1500} Test`,
+        Town: towns[i % towns.length] ?? "",
+        Address: `Lane ${i % 1500}`,
+        Date: `2025-${String((i % 12) + 1).padStart(2, "0")}-${String((i % 28) + 1).padStart(2, "0")}`,
+        Amount: String(1000 + i),
+        Item: i % 3 === 0 ? "Chain" : "Ring",
+      }),
+    );
+    const id = await review(lines);
+
+    let t = performance.now();
+    const started = await h.api.commit(id);
+    const startMs = performance.now() - t;
+    expect(started).toMatchObject({ status: 200, body: { total: { pledges: 2000, items: 2000 } } });
+
+    const { last, ms } = await chunks(id);
+    expect(last).toMatchObject({ status: 200, body: { done: true, counts: { pledges: 2000, items: 2000 } } });
+    const have = await holdings(owner);
+    expect(have).toMatchObject({ pledges: 2000, items: 2000, audits: 2000, cash: 0, payments: 0 });
+    expect(have.customers).toBe((started.body.total as { customers: number }).customers);
+
+    const round = (value: number) => `${Math.round(value)} ms`;
+    const slowest = Math.max(...ms);
+    console.log(
+      [
+        `[import commit timing] 2,000 pledges, ${have.customers} customers, ${store.PLEDGES_PER_CHUNK} pledges per chunk`,
+        `  start (re-stage + save):  ${round(startMs)}`,
+        `  chunks:                   ${ms.length}  (${ms.map((value) => Math.round(value)).join(", ")} ms)`,
+        `  slowest chunk:            ${round(slowest)}  (transaction limit ${store.COMMIT_TX.timeout} ms, function limit 60,000 ms)`,
+        `  whole commit:             ${round(startMs + ms.reduce((sum, value) => sum + value, 0))}`,
+      ].join("\n"),
+    );
+
+    // Undo of all of it, with where the time goes.
+    const steps: string[] = [];
+    t = performance.now();
+    const removed = await store
+      .undoImport(owner.id, id, new Date(), (step, took) => steps.push(`${step} ${Math.round(took)}`))
+      .finally(() => console.log(`[import undo timing] 2,000 pledges: ${round(performance.now() - t)}  (${steps.join(", ")} ms)`));
+    const undoMs = performance.now() - t;
+    expect(removed).toMatchObject({ pledges: 2000, customers: have.customers });
+    expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0, items: 0, audits: 0 });
+    expect(slowest).toBeLessThan(store.COMMIT_TX.timeout / 2);
+    expect(undoMs).toBeLessThan(store.COMMIT_TX.timeout);
+  }, 600_000);
+});
