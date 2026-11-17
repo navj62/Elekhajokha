@@ -489,6 +489,36 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await h.api.undo(id)).toMatchObject({ status: 409, body: { code: "NOT_UNDOABLE" } });
   }, 180_000);
 
+  it("undo keeps a created item type that an inventory item uses, and removes the one nothing uses", async () => {
+    const owner = await shop("undo_inventory");
+    const id = await review([row({ Item: "Kamarbandh" }), row({ No: "A-102", Name: "Lata Kushwaha", Item: "Nath" })]);
+    const answered = await h.api.answers(id, {
+      itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" }, nath: { action: "CREATE", label: "Nath" } },
+    });
+    expect(answered.body.blockers).toMatchObject({ blocked: false });
+    await commit(id);
+    expect(await holdings(owner)).toMatchObject({ pledges: 2, types: 2 });
+
+    // The shop bought a Kamarbandh directly: an inventory item carries the label.
+    await prisma.inventoryItem.create({
+      data: {
+        ownerId: owner.id,
+        sourceType: "DIRECT_PURCHASE",
+        description: "Kamarbandh",
+        itemType: "Kamarbandh",
+        metalType: "Silver",
+        grossWeight: "100",
+        acquiredCost: "5000",
+        sellerName: "Test Seller",
+      },
+    });
+
+    const undone = await h.api.undo(id);
+    expect(undone).toEqual({ status: 200, body: { status: "UNDONE", removed: { pledges: 2, customers: 2, itemTypes: 1, itemTypesKept: 1 } } });
+    expect((await prisma.pledgeItemType.findMany({ where: { userId: owner.id } })).map((type) => type.label)).toEqual(["Kamarbandh"]);
+    expect(await prisma.inventoryItem.count({ where: { ownerId: owner.id } })).toBe(1);
+  }, 120_000);
+
   it("undo is refused after a payment, a release, an edit and a new pledge, and removes nothing", async () => {
     const owner = await shop("refuse");
     const id = await review([

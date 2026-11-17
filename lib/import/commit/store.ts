@@ -661,7 +661,7 @@ export async function undoImport(
       tx.$executeRaw`DELETE FROM "customers" c WHERE c."userId" = ${userId} AND c."id" IN ${customerIds}`,
     );
 
-    // A created item type goes only if no pledge item of the shop still uses its label.
+    // A created item type goes only if no pledge item or inventory item of the shop still uses its label.
     const typeRecords = await tx.importedRecord.findMany({ where: { importId, entityType: "ITEM_TYPE", action: "CREATED" }, select: { entityId: true } });
     const types = await tx.pledgeItemType.findMany({
       where: { id: { in: typeRecords.map((record) => record.entityId) }, userId, isDefault: false },
@@ -672,7 +672,13 @@ export async function undoImport(
       select: { itemType: true },
       distinct: ["itemType"],
     });
-    const inUse = new Set(used.map((item) => item.itemType));
+    // An inventory item that carries the label keeps the type as well (owner decision, Phase 6 follow-up).
+    const usedInInventory = await tx.inventoryItem.findMany({
+      where: { ownerId: userId, itemType: { in: types.map((type) => type.label) } },
+      select: { itemType: true },
+      distinct: ["itemType"],
+    });
+    const inUse = new Set([...used.map((item) => item.itemType), ...usedInInventory.map((item) => item.itemType)]);
     const free = types.filter((type) => !inUse.has(type.label)).map((type) => type.id);
     const removedTypes = await tx.pledgeItemType.deleteMany({ where: { id: { in: free }, userId, isDefault: false } });
 
