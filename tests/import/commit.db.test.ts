@@ -655,6 +655,66 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0, audits: 0 });
   }, 180_000);
 
+  it("imported closed pledges say 'no release details' on the detail API and the Released report; an in-app release does not", async () => {
+    const owner = await shop("noreleasedetails");
+    const id = await review([
+      row({ Released: "2026-09-01" }), // imported RELEASED
+      row({ No: "A-102", Name: "Lata Kushwaha", Status: "Sold", Sale: "4000.50" }), // imported SOLD
+      row({ No: "A-103", Name: "Mohan Verma" }), // imported ACTIVE, released in the app below
+      row({ No: "A-104", Name: "Sunil Yadav" }), // imported ACTIVE, left alone
+    ]);
+    await commit(id);
+    const pledges = await prisma.pledge.findMany({ where: { customer: { userId: owner.id } }, include: { customer: true } });
+    const of = (name: string) => {
+      const found = pledges.find((pledge) => pledge.customer.name === name);
+      if (!found) throw new Error(`no pledge for ${name}`);
+      return found;
+    };
+    const detail = async (pledge: { id: string; customerId: string }) => {
+      const reply = await app.pledge.GET(new Request("http://test/x"), pledgeCtx(pledge.customerId, pledge.id));
+      expect(reply.status).toBe(200);
+      return ((await reply.json()) as { pledge: Record<string, unknown> }).pledge;
+    };
+
+    // Imported RELEASED and SOLD: flagged. The sale price is the stored value.
+    expect(await detail(of("Ramesh Barde"))).toMatchObject({ status: "RELEASED", importedNoRelease: true, receivableAmount: null });
+    expect(await detail(of("Lata Kushwaha"))).toMatchObject({ status: "SOLD", importedNoRelease: true, receivableAmount: null, salePrice: "4000.5" });
+    // Imported ACTIVE: open, so not flagged.
+    expect(await detail(of("Sunil Yadav"))).toMatchObject({ status: "ACTIVE", importedNoRelease: false });
+
+    // Released in the app: a real RELEASED audit exists, so the real figures show and the flag is false.
+    const open = of("Mohan Verma");
+    const release = await app.pledge.PATCH(jsonRequest("PATCH", { releaseDate: "2026-10-01", allowCompounding: false, compoundingDuration: "YEARLY" }), pledgeCtx(open.customerId, open.id));
+    expect(release.status).toBe(200);
+    expect(await detail(open)).toMatchObject({ status: "RELEASED", importedNoRelease: false });
+
+    // The Released report: two rows with figures-or-not, totals only from the one with figures.
+    const report = await reply(await app.reports.GET(new NextRequest("http://test/api/reports/pledges?status=released")));
+    expect(report.status).toBe(200);
+    const rows = report.body.rows as { customerName: string; noReleaseDetails?: boolean; interestAccrued: number; loanAmount: number }[];
+    expect(rows.map((r) => [r.customerName, r.noReleaseDetails === true]).sort()).toEqual([
+      ["Mohan Verma", false],
+      ["Ramesh Barde", true],
+    ]);
+    const real = rows.find((r) => r.customerName === "Mohan Verma");
+    const totals = report.body.totals as { count: number; loanAmount: number; interestAccrued: number; receivableAmount: number };
+    expect(real?.interestAccrued).toBeGreaterThan(0);
+    expect(totals.count).toBe(2);
+    expect(totals.loanAmount).toBe(10000); // both loans count
+    expect(totals.interestAccrued).toBe(real?.interestAccrued); // only the pledge with figures
+    expect(totals.receivableAmount).toBe(5000 + (real?.interestAccrued ?? 0));
+  }, 180_000);
+
+  it("another shop cannot see the flag of a pledge it does not own", async () => {
+    const owner = await shop("flag_owner");
+    const id = await review([row({ Released: "2026-09-01" })]);
+    await commit(id);
+    const pledge = await prisma.pledge.findFirstOrThrow({ where: { customer: { userId: owner.id } } });
+    await shop("flag_other");
+    const reply = await app.pledge.GET(new Request("http://test/x"), pledgeCtx(pledge.customerId, pledge.id));
+    expect(reply.status).toBe(404);
+  }, 120_000);
+
   it("another shop cannot chunk, resume or undo a committed import, in the real database", async () => {
     const owner = await shop("tenant");
     const id = await review([row()]);
