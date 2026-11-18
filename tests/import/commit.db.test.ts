@@ -43,6 +43,10 @@ let app: {
   pledge: typeof import("../../app/api/customers/[customerId]/pledges/[pledgeId]/route");
   payments: typeof import("../../app/api/customers/[customerId]/pledges/[pledgeId]/transactions/route");
   customer: typeof import("../../app/api/customers/[customerId]/route");
+  pin: typeof import("../../app/api/customers/[customerId]/pin/route");
+  portal: typeof import("../../app/api/customers/[customerId]/toggle-portal/route");
+  pledges: typeof import("../../app/api/customers/[customerId]/pledges/route");
+  sell: typeof import("../../app/api/customers/[customerId]/pledges/[pledgeId]/sell/route");
   list: typeof import("../../app/api/pledgeList/route");
   reports: typeof import("../../app/api/reports/pledges/route");
   summary: typeof import("../../app/api/customers/[customerId]/financial-summary/route");
@@ -149,6 +153,10 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
       pledge: await import("../../app/api/customers/[customerId]/pledges/[pledgeId]/route"),
       payments: await import("../../app/api/customers/[customerId]/pledges/[pledgeId]/transactions/route"),
       customer: await import("../../app/api/customers/[customerId]/route"),
+      pin: await import("../../app/api/customers/[customerId]/pin/route"),
+      portal: await import("../../app/api/customers/[customerId]/toggle-portal/route"),
+      pledges: await import("../../app/api/customers/[customerId]/pledges/route"),
+      sell: await import("../../app/api/customers/[customerId]/pledges/[pledgeId]/sell/route"),
       list: await import("../../app/api/pledgeList/route"),
       reports: await import("../../app/api/reports/pledges/route"),
       summary: await import("../../app/api/customers/[customerId]/financial-summary/route"),
@@ -612,6 +620,104 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await holdings(owner)).toMatchObject({ customers: have.customers, pledges: have.pledges + 1, items: have.items });
     expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "COMMITTED", undoneAt: null });
   }, 180_000);
+
+  it("undo is refused after a pin, a portal block and a sale to inventory, each for its own reason", async () => {
+    const owner = await shop("refuse_more");
+    const id = await review([row(), row({ No: "A-102", Name: "Lata Kushwaha" }), row({ No: "A-103", Name: "Mohan Verma" })]);
+    await commit(id);
+    const pledges = await prisma.pledge.findMany({ where: { customer: { userId: owner.id } }, include: { customer: true } });
+    const of = (name: string) => {
+      const found = pledges.find((pledge) => pledge.customer.name === name);
+      if (!found) throw new Error(`no pledge for ${name}`);
+      return found;
+    };
+    const customerCtx = (customerId: string) => ({ params: Promise.resolve({ customerId }) });
+    const reasons = async () => {
+      const refused = await h.api.undo(id);
+      expect(refused.status).toBe(409);
+      return refused.body.reasons as { code: string; count: number }[];
+    };
+
+    // Pinning a created customer is an owner action.
+    expect((await app.pin.PATCH(new Request("http://test/x", { method: "PATCH" }), customerCtx(of("Ramesh Barde").customerId))).status).toBe(200);
+    expect(await reasons()).toMatchObject([{ code: "CUSTOMER_CHANGED", count: 1 }]);
+
+    // So is blocking a created customer's portal.
+    expect((await app.portal.PATCH(new Request("http://test/x", { method: "PATCH" }), customerCtx(of("Lata Kushwaha").customerId))).status).toBe(200);
+    expect(await reasons()).toMatchObject([{ code: "CUSTOMER_CHANGED", count: 2 }]);
+
+    // Selling an imported pledge to inventory, through the app's own route.
+    const sold = of("Mohan Verma");
+    const sale = await app.sell.POST(jsonRequest("POST", { buyPrice: 4000, saleDate: new Date().toISOString() }), pledgeCtx(sold.customerId, sold.id));
+    expect(sale.status).toBeLessThan(300);
+    const after = await reasons();
+    expect(after).toContainEqual(expect.objectContaining({ code: "HAS_INVENTORY", count: 1 }));
+    expect(after.map((reason) => reason.code).sort()).toEqual(["CUSTOMER_CHANGED", "HAS_CASH_ENTRIES", "HAS_INVENTORY", "PLEDGE_CHANGED", "PLEDGE_CLOSED"]);
+
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "COMMITTED" });
+    expect(await prisma.inventoryItem.count({ where: { ownerId: owner.id, sourcePledgeId: sold.id } })).toBe(1);
+  }, 180_000);
+
+  it("undo is refused by a cash entry on a created customer, even after the pledge it came from is deleted", async () => {
+    const owner = await shop("refuse_cash");
+    const id = await review([row()]);
+    await commit(id);
+    const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
+
+    // The owner adds a pledge for the imported customer (a cash entry), then deletes it (a reversal).
+    const fd = new FormData();
+    fd.set("loanAmount", "1000");
+    fd.set("interestRate", "24");
+    fd.set("compoundingDuration", "YEARLY");
+    fd.set("pledgeDate", "2026-11-01");
+    fd.set("items", JSON.stringify([{ itemType: "Ring", metalType: "GOLD", grossWeight: "10", netWeight: "9", purity: "91.6" }]));
+    const created = await app.pledges.POST(new NextRequest(`http://test/api/customers/${customer.id}/pledges`, { method: "POST", body: fd }), {
+      params: Promise.resolve({ customerId: customer.id }),
+    });
+    expect(created.status).toBe(201);
+    const pledgeId = ((await created.json()) as { id: string }).id;
+    const removed = await app.pledge.DELETE(new Request("http://test/x", { method: "DELETE" }), pledgeCtx(customer.id, pledgeId));
+    expect(removed.status).toBe(200);
+    expect(await prisma.cashEntry.count({ where: { userId: owner.id, customerId: customer.id } })).toBeGreaterThan(0);
+
+    // No other pledge is left, nothing else changed: the cash entries alone refuse undo.
+    const refused = await h.api.undo(id);
+    expect(refused.status).toBe(409);
+    expect(undoCodes(refused)).toEqual(["HAS_CASH_ENTRIES"]);
+    expect(await holdings(owner)).toMatchObject({ customers: 1, pledges: 1 });
+  }, 180_000);
+
+  it("the fingerprint is the same in an Asia/Kolkata database session", async () => {
+    const owner = await shop("fingerprint_tz");
+    const id = await review([row({ Released: "2026-06-01" }), row({ No: "A-102", Name: "Lata Kushwaha" })]);
+    await commit(id);
+    const { CUSTOMER_FINGERPRINT, PLEDGE_FINGERPRINT } = await import("../../lib/import/commit/fingerprintSql");
+
+    const rows = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Kolkata'`;
+      const zone = await tx.$queryRaw<{ zone: string }[]>`SELECT current_setting('TimeZone') AS zone`;
+      const pledges = await tx.$queryRaw<{ stored: string | null; now: string }[]>`
+        SELECT d."fingerprint" AS stored, ${PLEDGE_FINGERPRINT} AS now
+        FROM "pledges" p
+        JOIN "customers" c ON c."id" = p."customerId" AND c."userId" = ${owner.id}
+        JOIN "imported_records" d ON d."entityId" = p."id" AND d."importId" = ${id} AND d."entityType" = 'PLEDGE'`;
+      const customers = await tx.$queryRaw<{ stored: string | null; now: string }[]>`
+        SELECT d."fingerprint" AS stored, ${CUSTOMER_FINGERPRINT} AS now
+        FROM "customers" c
+        JOIN "imported_records" d ON d."entityId" = c."id" AND d."importId" = ${id} AND d."entityType" = 'CUSTOMER'
+        WHERE c."userId" = ${owner.id}`;
+      return { zone: zone[0]?.zone, pledges, customers };
+    });
+    expect(rows.zone).toBe("Asia/Kolkata");
+    expect(rows.pledges).toHaveLength(2);
+    expect(rows.customers).toHaveLength(2);
+    for (const entry of [...rows.pledges, ...rows.customers]) {
+      expect(entry.stored).toMatch(/^[0-9a-f]{64}$/);
+      expect(entry.now).toBe(entry.stored);
+    }
+    // And undo, which recomputes them, finds nothing changed.
+    expect(await h.api.undo(id)).toMatchObject({ status: 200, body: { removed: { pledges: 2, customers: 2 } } });
+  }, 120_000);
 
   it("the risk job's automatic updates do not block undo; an owner edit does", async () => {
     const first = await shop("risk_a");
