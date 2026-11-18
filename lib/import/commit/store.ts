@@ -397,9 +397,9 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
   // The hash of what was just written (pledge and items), computed by the database (fingerprintSql.ts).
   await tx.$executeRaw`
     UPDATE "imported_records" d SET "fingerprint" = ${PLEDGE_FINGERPRINT}
-    FROM "pledges" p
+    FROM "pledges" p JOIN "customers" c ON c."id" = p."customerId"
     WHERE d."importId" = ${importId} AND d."entityType" = 'PLEDGE' AND d."action" = 'CREATED'
-      AND d."fingerprint" IS NULL AND p."id" = d."entityId"`;
+      AND d."fingerprint" IS NULL AND p."id" = d."entityId" AND c."userId" = ${userId}`;
 }
 
 /** Deletes everything that holds file contents. The import record, its mapping and its numbers stay. */
@@ -525,9 +525,9 @@ const UNDO_MESSAGE: Record<UndoReasonCode, (count: number) => string> = {
 
 export type UndoResult = { pledges: number; customers: number; itemTypes: number; itemTypesKept: number };
 
-/** Entity ids this import created, as a subquery. */
-const createdIds = (importId: string, entityType: "PLEDGE" | "CUSTOMER") => Prisma.sql`
-  (SELECT d."entityId" FROM "imported_records" d
+/** Entity ids this import created, as a subquery: read through the import's own row, limited to the shop. */
+const createdIds = (userId: string, importId: string, entityType: "PLEDGE" | "CUSTOMER") => Prisma.sql`
+  (SELECT d."entityId" FROM "imported_records" d JOIN "imports" i ON i."id" = d."importId" AND i."userId" = ${userId}
    WHERE d."importId" = ${importId} AND d."entityType" = ${entityType}::"ImportEntityType" AND d."action" = 'CREATED')`;
 
 /**
@@ -551,8 +551,8 @@ export async function undoImport(
   now = new Date(),
   trace?: (step: string, ms: number) => void | Promise<void>,
 ): Promise<UndoResult> {
-  const pledgeIds = createdIds(importId, "PLEDGE");
-  const customerIds = createdIds(importId, "CUSTOMER");
+  const pledgeIds = createdIds(userId, importId, "PLEDGE");
+  const customerIds = createdIds(userId, importId, "CUSTOMER");
   return prisma.$transaction(async (tx) => {
     const timed = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
       const started = performance.now();
@@ -595,7 +595,16 @@ export async function undoImport(
     );
 
     const found: [UndoReasonCode, number][] = [
-      ["HAS_PAYMENTS", await count("payments", Prisma.sql`SELECT count(*)::int AS n FROM "transactions" t WHERE t."pledgeId" IN ${pledgeIds}`)],
+      [
+        "HAS_PAYMENTS",
+        await count(
+          "payments",
+          Prisma.sql`
+            SELECT count(*)::int AS n FROM "transactions" t
+            JOIN "pledges" p ON p."id" = t."pledgeId" JOIN "customers" c ON c."id" = p."customerId"
+            WHERE c."userId" = ${userId} AND t."pledgeId" IN ${pledgeIds}`,
+        ),
+      ],
       [
         "HAS_CASH_ENTRIES",
         await count(
@@ -611,7 +620,8 @@ export async function undoImport(
           "closures",
           Prisma.sql`
             SELECT count(DISTINCT a."pledgeId")::int AS n FROM "pledge_audits" a
-            WHERE a."action" <> 'IMPORTED' AND a."pledgeId" IN ${pledgeIds}`,
+            JOIN "pledges" p ON p."id" = a."pledgeId" JOIN "customers" c ON c."id" = p."customerId"
+            WHERE c."userId" = ${userId} AND a."action" <> 'IMPORTED' AND a."pledgeId" IN ${pledgeIds}`,
         ),
       ],
       [
@@ -628,9 +638,11 @@ export async function undoImport(
           "pledge values",
           Prisma.sql`
             SELECT count(*)::int AS n FROM "pledges" p
+            JOIN "customers" c ON c."id" = p."customerId"
             JOIN "imported_records" d ON d."entityId" = p."id" AND d."importId" = ${importId}
               AND d."entityType" = 'PLEDGE' AND d."action" = 'CREATED'
-            WHERE d."fingerprint" IS DISTINCT FROM ${PLEDGE_FINGERPRINT} OR NOT ${PLEDGE_MATCHES_AUDIT}`,
+            WHERE c."userId" = ${userId}
+              AND (d."fingerprint" IS DISTINCT FROM ${PLEDGE_FINGERPRINT} OR NOT ${PLEDGE_MATCHES_AUDIT})`,
         ),
       ],
       [
