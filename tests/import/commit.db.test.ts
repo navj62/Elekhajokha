@@ -441,6 +441,44 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(after?.pledges).toHaveLength(1);
   }, 180_000);
 
+  it("a created item type deleted between chunks: the commit stops naming it, and continues once the owner re-creates it", async () => {
+    const owner = await shop("type_gone");
+    const id = await review([row({ Item: "Kamarbandh" }), row({ No: "A-102", Name: "Lata Kushwaha", Item: "Kamarbandh" })]);
+    const answered = await h.api.answers(id, { itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" } } });
+    expect(answered.body.blockers).toMatchObject({ blocked: false });
+    expect((await h.api.commit(id)).status).toBe(200);
+    expect(await service.runChunk(owner.id, id, { pledges: 1, customers: 1 })).toMatchObject({ done: false });
+
+    // The owner deletes the new type before the second pledge, which uses it, is written.
+    const created = await prisma.pledgeItemType.findFirstOrThrow({ where: { userId: owner.id, label: "Kamarbandh" } });
+    await prisma.pledgeItemType.delete({ where: { id: created.id } });
+    const message = 'The item type "Kamarbandh" was deleted. Re-create this item type, or undo the import.';
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const stopped = { status: 500, body: { error: "The import stopped. Nothing was lost.", code: "COMMIT_FAILED", reason: "ITEM_TYPE_GONE" } };
+    expect(await h.api.chunk(id)).toEqual(stopped);
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "FAILED", error: message });
+
+    // Resume without re-creating it: the same stop, never a type brought back behind the owner's back.
+    expect((await h.api.resume(id)).status).toBe(200);
+    expect(await h.api.chunk(id)).toEqual(stopped);
+    expect(await prisma.pledgeItemType.count({ where: { userId: owner.id } })).toBe(0);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/Kamarbandh|Lata/);
+    log.mockRestore();
+
+    // The owner re-creates it (in another case): resume links to it and finishes.
+    const again = await prisma.pledgeItemType.create({ data: { label: "kamarbandh", userId: owner.id, isDefault: false } });
+    expect((await h.api.resume(id)).status).toBe(200);
+    const { last } = await chunks(id);
+    expect(last).toMatchObject({ status: 200, body: { done: true, counts: { pledges: 2, itemTypesCreated: 0 } } });
+    expect(await prisma.importedRecord.findFirst({ where: { importId: id, entityType: "ITEM_TYPE" } })).toMatchObject({ entityId: again.id, action: "LINKED" });
+    const labels = await prisma.pledgeItem.findMany({ where: { pledge: { customer: { userId: owner.id } } }, select: { itemType: true } });
+    expect(labels.map((item) => item.itemType).sort()).toEqual(["Kamarbandh", "kamarbandh"]);
+
+    // Undo leaves the owner's own type alone.
+    expect(await h.api.undo(id)).toMatchObject({ status: 200, body: { removed: { pledges: 2, itemTypes: 0, itemTypesKept: 0 } } });
+    expect(await prisma.pledgeItemType.count({ where: { id: again.id } })).toBe(1);
+  }, 180_000);
+
   it("undo removes exactly what the import created and keeps linked customers", async () => {
     const owner = await shop("undo");
     const existing = await prisma.customer.create({ data: { userId: owner.id, name: "Gita Solanki", region: "Khargone", address: "Old Road" } });

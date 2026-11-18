@@ -13,6 +13,7 @@ import {
   commitChunk,
   failCommit,
   failureCodeOf,
+  failureMessageOf,
   loadCommitImport,
   resumeCommit,
   startCommit,
@@ -66,7 +67,7 @@ export async function runChunk(userId: string, importId: string, size?: { pledge
     const reason = failureCodeOf(err);
     // Error class name only: a message could carry query context.
     console.error("[import/commit.chunk] failed:", reason, err instanceof Error ? err.name : "unknown");
-    await failCommit(userId, importId, reason);
+    await failCommit(userId, importId, failureMessageOf(err));
     throw new ImportHttpError(500, "COMMIT_FAILED", "The import stopped. Nothing was lost.", { reason });
   }
 }

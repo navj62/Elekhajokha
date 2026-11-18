@@ -38,9 +38,17 @@ export const COMMIT_TX = { timeout: 30_000, maxWait: 5_000 } as const;
 
 export type CommitFailureCode = "LINKED_CUSTOMER_GONE" | "ITEM_TYPE_GONE" | "ROW_INVALID" | "TIMEOUT" | "UNEXPECTED";
 
-/** Why a chunk stopped. Carries a code only, never a value from the file. */
+/**
+ * Why a chunk stopped. Its message is the code only, so a log of it never
+ * carries a value. `itemType` names a missing catalogue label for the owner's
+ * message (owner decision: it is the shop's own catalogue text, shown only in
+ * Import.error, never logged or put in a reply).
+ */
 export class CommitFailure extends Error {
-  constructor(readonly code: CommitFailureCode) {
+  constructor(
+    readonly code: CommitFailureCode,
+    readonly itemType?: string,
+  ) {
     super(code);
     this.name = "CommitFailure";
   }
@@ -49,7 +57,7 @@ export class CommitFailure extends Error {
 /** The fixed text stored in Import.error and shown to the owner. */
 export const FAILURE_MESSAGE: Record<CommitFailureCode, string> = {
   LINKED_CUSTOMER_GONE: "A customer this import links to no longer exists. Undo the import, or try again.",
-  ITEM_TYPE_GONE: "An item type this import uses no longer exists. Undo the import, or try again.",
+  ITEM_TYPE_GONE: "An item type this import uses was deleted. Re-create this item type, or undo the import.",
   ROW_INVALID: "A row could not be imported. Undo the import, or try again.",
   TIMEOUT: "The import took too long and stopped. Nothing was lost. Resume to continue.",
   UNEXPECTED: "The import stopped. Nothing was lost. Resume to continue.",
@@ -115,11 +123,11 @@ export async function resumeCommit(userId: string, importId: string, now = new D
   }, STAGE_TX);
 }
 
-/** COMMITTING → FAILED with a fixed message. A no-op when the import is in any other state. */
-export async function failCommit(userId: string, importId: string, code: CommitFailureCode, now = new Date()): Promise<void> {
+/** COMMITTING → FAILED with the owner's message (failureMessageOf). A no-op when the import is in any other state. */
+export async function failCommit(userId: string, importId: string, message: string, now = new Date()): Promise<void> {
   await prisma.import.updateMany({
     where: { id: importId, userId, status: "COMMITTING" },
-    data: { status: "FAILED", error: FAILURE_MESSAGE[code], lastActivityAt: now },
+    data: { status: "FAILED", error: message, lastActivityAt: now },
   });
 }
 
@@ -170,13 +178,24 @@ async function progressOf(tx: Tx, importId: string): Promise<CommitProgress> {
  */
 async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels: readonly string[], now: Date): Promise<void> {
   if (labels.length === 0) return;
-  const recorded = await tx.importedRecord.findMany({ where: { importId, entityType: "ITEM_TYPE" }, select: { importRowId: true } });
+  const recorded = await tx.importedRecord.findMany({ where: { importId, entityType: "ITEM_TYPE" }, select: { id: true, importRowId: true, entityId: true } });
   const have = new Set(recorded.map((record) => record.importRowId));
   const missing = [...new Set(labels)].filter((label) => !have.has(typeRowId(label)));
-  if (missing.length === 0) return;
 
   const catalogue = await tx.pledgeItemType.findMany({ where: { OR: [{ isDefault: true }, { userId }] }, select: { id: true, label: true } });
   const byKey = new Map(catalogue.map((type) => [type.label.trim().toLowerCase(), type.id]));
+
+  // A recorded type the owner deleted since (owner decision): if the owner has re-created the
+  // label, the record now points at that type as LINKED, so undo leaves it alone. If not, nothing
+  // is re-created; a pledge that needs the label stops the chunk, naming it (writePledges).
+  const alive = new Set(catalogue.map((type) => type.id));
+  for (const record of recorded) {
+    if (alive.has(record.entityId)) continue;
+    const again = byKey.get(record.importRowId.slice("type:".length).trim().toLowerCase());
+    if (again !== undefined) await tx.importedRecord.update({ where: { id: record.id }, data: { entityId: again, action: "LINKED" } });
+  }
+  if (missing.length === 0) return;
+
   const types: { id: string; label: string; isDefault: boolean; userId: string }[] = [];
   const records: Prisma.ImportedRecordCreateManyInput[] = [];
   for (const label of missing) {
@@ -319,7 +338,7 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
   const byKey = new Map(catalogue.map((type) => [type.label.trim().toLowerCase(), type.label]));
   const labelOf = (label: string): string => {
     const found = exact.has(label) ? label : byKey.get(label.trim().toLowerCase());
-    if (found === undefined) throw new CommitFailure("ITEM_TYPE_GONE");
+    if (found === undefined) throw new CommitFailure("ITEM_TYPE_GONE", label);
     return found;
   };
 
@@ -498,6 +517,15 @@ export function failureCodeOf(err: unknown): CommitFailureCode {
   // customers, so one was removed while the chunk waited (an undo of the import that created it).
   if (code === "P2003") return "LINKED_CUSTOMER_GONE";
   return "UNEXPECTED";
+}
+
+/** What Import.error says for a thrown error: the fixed message of its code, or the item type it names. */
+export function failureMessageOf(err: unknown): string {
+  const code = failureCodeOf(err);
+  if (code === "ITEM_TYPE_GONE" && err instanceof CommitFailure && err.itemType !== undefined) {
+    return `The item type "${err.itemType}" was deleted. Re-create this item type, or undo the import.`;
+  }
+  return FAILURE_MESSAGE[code];
 }
 
 // ─── Undo ────────────────────────────────────────────────────────────────────

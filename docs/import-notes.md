@@ -114,14 +114,14 @@ Owner decisions are in `docs/import-feature.md` §3 (released / sold pledges, st
 **What is written** (`lib/import/commit/build.ts`, pure): every value goes through `CustomerImportSchema` / `PledgeImportSchema` again (strict) and each field is named; nothing is spread.
 - `pledgeDate = new Date("YYYY-MM-DD")` (midnight UTC, as the pledge route); `Pledge.createdAt` = the same; items `+ index` ms. Release date the same way.
 - Item `netWeightOfMetal = Decimal(metalContent(net, purity).toFixed(3))`; pledge net weights are Decimal sums of those per metal. `calculationVersion = CALCULATION_VERSION`.
-- Item type: the catalogue's own spelling of the label (compared without case); a label that is no longer in the catalogue fails the chunk (`ITEM_TYPE_GONE`).
+- Item type: the catalogue's own spelling of the label (compared without case); a label that is no longer in the catalogue fails the chunk (`ITEM_TYPE_GONE`), and `Import.error` names it: "The item type "<label>" was deleted. Re-create this item type, or undo the import." The label is in that stored message only, never in a log or a reply. **Owner decision (Phase 6 review):** a type the import created and the owner then deleted is never re-created; if the owner re-creates the label (any case), the next chunk points the `ITEM_TYPE` record at that type as `LINKED`, so undo leaves it alone.
 - `allowCompounding` absent → `true` (route and column default). A staged `durationMonths` is stored as given.
 - `RELEASED`: status + release date. `SOLD`: sale price (+ release date if the file has one). `totalInterest`, `receivableAmount` and the `last*` columns are left empty.
 - A created customer's `createdAt` = their earliest imported pledge date; a customer with no pledge (customers-only file) keeps `now`. A linked customer is checked (exists, this shop, not deleted) and never written.
 - The `IMPORTED` audit row: principal, rate, compounding, version, net weights, duration and release date if any; prices, market value, LTV, interest and receivable null. Its own `createdAt` is the real import time (not backdated).
 - No `CashEntry`, no `Transaction`.
 
-**Failure.** A chunk that throws rolls back whole; the service then sets `FAILED` with a fixed message per code (`LINKED_CUSTOMER_GONE`, `ITEM_TYPE_GONE`, `ROW_INVALID`, `TIMEOUT`, `UNEXPECTED`) and answers 500 `COMMIT_FAILED` with that code. The log line has the code and the error class name only.
+**Failure.** A chunk that throws rolls back whole; the service then sets `FAILED` with a fixed message per code (`LINKED_CUSTOMER_GONE`, `ITEM_TYPE_GONE` with the label, `ROW_INVALID`, `TIMEOUT`, `UNEXPECTED`) and answers 500 `COMMIT_FAILED` with that code. A foreign-key failure (`P2003`) maps to `LINKED_CUSTOMER_GONE`: the only rows a chunk references without writing them are linked customers. The log line has the code and the error class name only.
 
 **Finish.** `COMMITTED`, `committedAt`, `counts` = `{ customersCreated, customersLinked, pledges, items, itemTypesCreated, rowsExcluded }`. Deleted in the same transaction: `import_rows`, `import_row_changes`, `import_sources`; `fileAnswers` is cleared. `staged` keeps the numbers of the last run (for the list) with `openQuestions` and `notices` emptied. The mapping and header signature stay (mapping cache).
 
