@@ -388,6 +388,10 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     const both = await Promise.all([h.api.chunk(id), h.api.chunk(id)]);
     expect(both.map((entry) => entry.status)).toEqual([200, 200]);
     expect(both.every((entry) => entry.body.done === true)).toBe(true);
+    // Whichever answered second found it committed: it carries the same saved counts, as does any later chunk.
+    const counts = { customersCreated: 3, customersLinked: 0, pledges: 3, items: 3, itemTypesCreated: 0, rowsExcluded: 0 };
+    expect(both.map((entry) => entry.body.counts)).toEqual([counts, counts]);
+    expect(await h.api.chunk(id)).toMatchObject({ status: 200, body: { status: "COMMITTED", done: true, counts } });
     expect(await holdings(owner)).toMatchObject({ customers: 3, pledges: 3, items: 3, audits: 3 });
     expect(await prisma.importedRecord.count({ where: { importId: id } })).toBe(6);
   }, 120_000);

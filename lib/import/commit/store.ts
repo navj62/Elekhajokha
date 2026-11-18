@@ -460,6 +460,19 @@ async function finish(tx: Tx, userId: string, importId: string, staged: StoredSt
   return counts;
 }
 
+async function committedReply(tx: Tx, userId: string, importId: string): Promise<ChunkResult> {
+  const found = await tx.import.findFirst({ where: { id: importId, userId }, select: { counts: true } });
+  const counts = (found?.counts ?? null) as CommitCounts | null;
+  if (counts === null) return { status: "COMMITTED", done: true, progress: await progressOf(tx, importId) };
+  const customers = counts.customersCreated + counts.customersLinked;
+  return {
+    status: "COMMITTED",
+    done: true,
+    progress: { pledges: { done: counts.pledges, total: counts.pledges }, customers: { done: customers, total: customers } },
+    counts,
+  };
+}
+
 /**
  * One chunk: the next `size.pledges` pledges with their customers, or, when
  * no pledge is left, the next customers that have none. When nothing is left
@@ -474,7 +487,9 @@ export async function commitChunk(
   return prisma.$transaction(async (tx) => {
     const status = await lockImport(tx, userId, importId);
     if (status === null) throw notFound();
-    if (status === "COMMITTED") return { status, done: true, progress: await progressOf(tx, importId) };
+    // A repeated or late chunk (a second click, another tab) gets the same answer as the last one.
+    // The staged rows are gone by now, so progress comes from the saved counts.
+    if (status === "COMMITTED") return committedReply(tx, userId, importId);
     if (status !== "COMMITTING") throw conflict("NOT_COMMITTING");
 
     const found = await tx.import.findFirst({ where: { id: importId, userId }, select: { staged: true } });

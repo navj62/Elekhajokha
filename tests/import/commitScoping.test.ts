@@ -6,13 +6,14 @@
 //
 // No database: Prisma is replaced by a fake that records each raw statement
 // and answers just enough for one chunk and one undo to run to the end.
+// The same fake also answers a chunk on an import that is already committed.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const USER = "user-scoping-1";
 const IMPORT = "import-scoping-1";
 
-const fake = vi.hoisted(() => ({ statements: [] as { text: string; values: unknown[] }[], status: "COMMITTING" }));
+const fake = vi.hoisted(() => ({ statements: [] as { text: string; values: unknown[] }[], status: "COMMITTING", counts: null as unknown }));
 
 vi.mock("@/lib/prisma", async () => {
   const { Prisma: P } = await import("@prisma/client");
@@ -46,7 +47,7 @@ vi.mock("@/lib/prisma", async () => {
       {},
       {
         get: (_target, method: string) => async (args?: { where?: { kind?: string } }) => {
-          if (name === "import" && method === "findFirst") return { staged: null };
+          if (name === "import" && method === "findFirst") return { staged: null, counts: fake.counts };
           if (name === "importRow" && method === "findMany") {
             const kind = args?.where?.kind;
             return kind === "CUSTOMER" ? [rows.customer] : kind === "ITEM" ? [rows.item] : [rows.pledge];
@@ -124,5 +125,20 @@ describe("raw SQL is limited to the shop", () => {
     await store.undoImport(USER, IMPORT);
     for (const statement of fake.statements) expect(statement.text).not.toContain(USER);
     expect(fake.statements.some((statement) => statement.values.includes(USER))).toBe(true);
+  });
+});
+
+describe("a chunk on an import that is already committed", () => {
+  it("answers done with the saved counts, and progress from them", async () => {
+    fake.status = "COMMITTED";
+    fake.counts = { customersCreated: 3, customersLinked: 1, pledges: 5, items: 6, itemTypesCreated: 1, rowsExcluded: 2 };
+    expect(await store.commitChunk(USER, IMPORT)).toEqual({
+      status: "COMMITTED",
+      done: true,
+      progress: { pledges: { done: 5, total: 5 }, customers: { done: 4, total: 4 } },
+      counts: fake.counts,
+    });
+    // Nothing is written.
+    expect(fake.statements.filter((statement) => /^\s*(INSERT|UPDATE|DELETE)/.test(statement.text))).toEqual([]);
   });
 });
