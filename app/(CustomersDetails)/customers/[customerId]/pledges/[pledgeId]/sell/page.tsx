@@ -40,6 +40,8 @@ interface Pledge {
   releaseDate: string | null;
   receivableAmount: number | null;
   salePrice: number | null;
+  /** Closed by a file import with no release or sale record: no release figures exist. */
+  importedNoRelease?: boolean;
   inventoryItem: {
     id: string;
     acquiredCost: number;
@@ -268,9 +270,14 @@ export default function SellPledgePage() {
           <div className="flex justify-between border-t border-[#ECEAE4] pt-2.5 mt-2">
             <span className="font-semibold text-[#2C2C2C]">Receivable Amount</span>
             <span className="font-bold text-[#6B7150] text-[16px]">
-              ₹{Math.round(Number(pledge.receivableAmount ?? 0)).toLocaleString("en-IN")}
+              {pledge.importedNoRelease
+                ? "—"
+                : `₹${Math.round(Number(pledge.receivableAmount ?? 0)).toLocaleString("en-IN")}`}
             </span>
           </div>
+          {pledge.importedNoRelease && (
+            <p className="text-[11px] text-[#6F6F6F] text-left">Imported — no release details</p>
+          )}
         </div>
         <button
           onClick={() => router.push(`/customers/${params.customerId}`)}
@@ -302,23 +309,27 @@ export default function SellPledgePage() {
             </span>
           </div>
           <div className="flex justify-between items-center">
-            <span className="text-[#6F6F6F]">Acquisition Cost</span>
+            <span className="text-[#6F6F6F]">{pledge.importedNoRelease ? "Sale Price" : "Acquisition Cost"}</span>
             <span className="font-semibold text-[#2C2C2C]">
               ₹{Math.round(salePriceNum).toLocaleString("en-IN")}
             </span>
           </div>
-          <div className="flex justify-between items-center">
-            <span className="text-[#6F6F6F]">Cash Paid to Customer</span>
-            <span className={`font-semibold tabular-nums ${storedCashToPay > 0 ? "text-[#565C3F]" : "text-[#6F6F6F]"}`}>
-              ₹{Math.round(storedCashToPay).toLocaleString("en-IN")}
-            </span>
-          </div>
-          {storedUncoveredLoss > 0 && (
+          {pledge.importedNoRelease ? (
+            <p className="text-[11px] text-[#6F6F6F] text-left">Imported — no release details</p>
+          ) : (
+            <div className="flex justify-between items-center">
+              <span className="text-[#6F6F6F]">Cash Paid to Customer</span>
+              <span className={`font-semibold tabular-nums ${storedCashToPay > 0 ? "text-[#565C3F]" : "text-[#6F6F6F]"}`}>
+                ₹{Math.round(storedCashToPay).toLocaleString("en-IN")}
+              </span>
+            </div>
+          )}
+          {!pledge.importedNoRelease && storedUncoveredLoss > 0 && (
             <p className="text-[11px] text-[#B45309] bg-[#FFF7ED] border border-[#FED7AA] rounded-[8px] px-3 py-2 text-left">
               No cash payment — the loan amount exceeded the item&apos;s stated value. The shop absorbed ₹{Math.round(storedUncoveredLoss).toLocaleString("en-IN")} as an uncovered loss on this pledge.
             </p>
           )}
-          {storedCashToPay === 0 && storedUncoveredLoss === 0 && (
+          {!pledge.importedNoRelease && storedCashToPay === 0 && storedUncoveredLoss === 0 && (
             <p className="text-[11px] text-[#6F6F6F]">Break even — no cash payment.</p>
           )}
           {inv && (

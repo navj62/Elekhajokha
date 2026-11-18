@@ -113,6 +113,8 @@ export interface PledgeReportRow {
   loanAmount: number;
   interestAccrued: number;
   receivableAmount: number | null;
+  /** Released rows only: closed by a file import, with no release record. Its interest and receivable are unknown, not zero. */
+  noReleaseDetails?: boolean;
   marketValue: number | null;
   ltv: number | null;
   /** Active rows only — getRiskTier on `ltv`, UNKNOWN when ltv is null. */
@@ -173,11 +175,13 @@ export async function getPledgeReportRows(
       orderBy,
       include: {
         ...commonInclude,
+        // The RELEASED audit gives the figures; an IMPORTED audit with no RELEASED one marks a
+        // pledge closed by a file import, which has no release figures at all.
         pledgeAudits: {
-          where: { action: "RELEASED" },
+          where: { action: { in: ["RELEASED", "IMPORTED"] } },
           orderBy: { createdAt: "desc" },
-          take: 1,
           select: {
+            action: true,
             totalInterest: true,
             netWeightOfGold: true,
             netWeightOfSilver: true,
@@ -189,7 +193,8 @@ export async function getPledgeReportRows(
 
     return pledges.map((p) => {
       const { itemName, itemType } = labelOf(p.items, p._count.items);
-      const audit = p.pledgeAudits[0];
+      const audit = p.pledgeAudits.find((a) => a.action === "RELEASED");
+      const noReleaseDetails = !audit && p.pledgeAudits.some((a) => a.action === "IMPORTED");
 
       const interestAccrued = audit
         ? Number(audit.totalInterest)
@@ -213,6 +218,7 @@ export async function getPledgeReportRows(
         loanAmount: Number(p.loanAmount),
         interestAccrued: round2(interestAccrued),
         receivableAmount: p.receivableAmount ? Number(p.receivableAmount) : null,
+        ...(noReleaseDetails ? { noReleaseDetails } : {}),
         marketValue: null,
         ltv,
         status: p.status,
@@ -291,15 +297,17 @@ export async function getPledgeReportRows(
 }
 
 export function pledgeReportTotals(rows: PledgeReportRow[]): PledgeReportTotals {
+  // Pledges closed by a file import have no interest or receivable: they are left out of those two totals.
+  const withDetails = rows.filter((r) => !r.noReleaseDetails);
   return {
     count: rows.length,
     grossWeight: round3(rows.reduce((s, r) => s + r.grossWeight, 0)),
     goldWeight: round2(rows.reduce((s, r) => s + r.netWeightOfGold, 0)),
     silverWeight: round2(rows.reduce((s, r) => s + r.netWeightOfSilver, 0)),
     netWeight: round2(rows.reduce((s, r) => s + r.netWeight, 0)),
-    interestAccrued: round2(rows.reduce((s, r) => s + r.interestAccrued, 0)),
+    interestAccrued: round2(withDetails.reduce((s, r) => s + r.interestAccrued, 0)),
     // A null receivable displays as the loan amount on screen; the total matches.
-    receivableAmount: round2(rows.reduce((s, r) => s + (r.receivableAmount ?? r.loanAmount), 0)),
+    receivableAmount: round2(withDetails.reduce((s, r) => s + (r.receivableAmount ?? r.loanAmount), 0)),
     loanAmount: round2(rows.reduce((s, r) => s + r.loanAmount, 0)),
   };
 }

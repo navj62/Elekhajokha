@@ -259,6 +259,7 @@ export async function GET(_req: Request, context: RouteContext) {
       closingAudit,
       openPledgeCount,
       firstPledge,
+      importedAudits,
     ] = await Promise.all([
       // This pledge's part-payment history (ownership enforced via relation).
       prisma.transaction.findMany({
@@ -325,10 +326,21 @@ export async function GET(_req: Request, context: RouteContext) {
         orderBy: { pledgeDate: "asc" },
         select:  { pledgeDate: true },
       }),
+      // An IMPORTED audit row is the marker of a pledge that came from a file import.
+      prisma.pledgeAudit.count({
+        where: { pledgeId, action: "IMPORTED", pledge: { customer: { userId: user.id } } },
+      }),
     ]);
 
+    // Closed by the import itself: no release or sale was ever recorded, so the
+    // screens must show "no release details" instead of zero figures.
+    const importedNoRelease =
+      (pledge.status === "RELEASED" || pledge.status === "SOLD") &&
+      importedAudits > 0 &&
+      closingAudit === null;
+
     return NextResponse.json({
-      pledge,
+      pledge: { ...pledge, importedNoRelease },
       transactions,
       pricesAtPledge: { gold: goldAtPledge, silver: silverAtPledge },
       closingAudit,

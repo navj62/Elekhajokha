@@ -49,6 +49,8 @@ type ExportCell = {
   value: string | number | Date | null;
   display: string;
   color?: string;
+  /** What the PDF prints when it must be shorter than `display` (the narrow column would clip it). */
+  pdf?: string;
 };
 
 export type ReportShop = { shopName: string | null; address: string | null; mobile: string | null };
@@ -258,7 +260,9 @@ export function releasedPledgesTable(rows: PledgeReportRow[], totals: PledgeRepo
   return {
     title: "Released Pledges Report",
     fileStem: "released-pledges",
-    filters: "Status: Released · Date range applies to release date",
+    filters:
+      "Status: Released · Date range applies to release date" +
+      (rows.some((p) => p.noReleaseDetails) ? " · Imported: no release details, not in Interest/Receivable totals" : ""),
     columns: [
       { header: "Customer", kind: "text", pdfWidth: 130 },
       { header: "Date", kind: "date", pdfWidth: 66 },
@@ -269,7 +273,7 @@ export function releasedPledgesTable(rows: PledgeReportRow[], totals: PledgeRepo
       { header: "Interest", kind: "money", pdfWidth: 72 },
       { header: "Receivable", kind: "money", pdfWidth: 80 },
       { header: "LTV", kind: "pct", pdfWidth: 50 },
-      { header: "Status", kind: "text", pdfWidth: 48 },
+      { header: "Status", kind: "text", pdfWidth: 56 },
     ],
     rows: rows.map((p) => [
       text(p.customerName),
@@ -278,10 +282,14 @@ export function releasedPledgesTable(rows: PledgeReportRow[], totals: PledgeRepo
       text(p.itemName),
       weight(p.netWeight),
       money(p.loanAmount),
-      { value: p.interestAccrued, display: p.interestAccrued > 0 ? formatINR(p.interestAccrued) : "—" },
-      money(p.receivableAmount ?? p.loanAmount),
+      p.noReleaseDetails
+        ? { value: null, display: "—" }
+        : { value: p.interestAccrued, display: p.interestAccrued > 0 ? formatINR(p.interestAccrued) : "—" },
+      p.noReleaseDetails ? { value: null, display: "—" } : money(p.receivableAmount ?? p.loanAmount),
       ltvCell(p.ltv),
-      text(statusLabel(p.status)),
+      p.noReleaseDetails
+        ? { ...text("Imported — no release details"), pdf: "Imported" }
+        : text(statusLabel(p.status)),
     ]),
     totals: [
       text(`Total (${totals.count} pledge${totals.count !== 1 ? "s" : ""})`),
@@ -464,7 +472,7 @@ export async function buildReportXlsx(table: ExportTable, ctx: ExportContext): P
 export function buildReportPdf(table: ExportTable, ctx: ExportContext): Promise<Buffer> {
   const keep = table.columns.map((c) => !c.excelOnly);
   const pick = <T,>(xs: T[]) => xs.filter((_, i) => keep[i]);
-  const toPdfCell = (c: ExportCell) => ({ text: c.display, color: c.color });
+  const toPdfCell = (c: ExportCell) => ({ text: c.pdf ?? c.display, color: c.color });
 
   return generateReportPDF({
     shop: ctx.shop,

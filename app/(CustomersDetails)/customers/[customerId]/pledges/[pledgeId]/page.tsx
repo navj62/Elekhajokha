@@ -82,6 +82,8 @@ interface PledgeDetail {
   totalInterest: number | null;
   receivableAmount: number | null;
   releaseDate: string | null;
+  /** Closed by a file import with no release or sale record: no release figures exist. */
+  importedNoRelease?: boolean;
   remark: string | null;
   itemPhoto: string | null;
   items: PledgeItem[];
@@ -752,7 +754,7 @@ export default function PledgeDetailPage() {
           ageLabel: isOpen
             ? `Day ${(daysHeld + 1).toLocaleString("en-IN")} of loan`
             : `Held ${daysHeld.toLocaleString("en-IN")} day${daysHeld === 1 ? "" : "s"}`,
-          amountLabel: isOpen ? "Total due today" : "Total settled",
+          amountLabel: isOpen ? "Total due today" : pledge.importedNoRelease ? "Imported — no release details" : "Total settled",
           amount: isOpen ? live?.interest.receivableAmount ?? null : closed?.settled ?? null,
           principal: pledge.loanAmount,
           interestLabel: isOpen ? "Interest so far" : "Interest",
@@ -850,7 +852,7 @@ export default function PledgeDetailPage() {
           <section className="rounded-[24px] bg-primary text-primary-foreground p-5 lg:p-7 flex flex-col justify-between gap-6">
             <div>
               <p className="text-[12px] font-bold tracking-wider uppercase opacity-80">
-                {isOpen ? "Total due today" : "Total settled"}
+                {isOpen ? "Total due today" : pledge.importedNoRelease ? "Imported — no release details" : "Total settled"}
               </p>
               <p className="mt-2 text-[32px] lg:text-[40px] font-bold leading-none tabular-nums break-words">
                 {fmtINR(isOpen ? live?.interest.receivableAmount : closed?.settled)}

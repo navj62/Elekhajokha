@@ -88,6 +88,7 @@ interface PledgeRow {
   loanAmount: number;
   interestAccrued: number;
   receivableAmount: number | null;
+  noReleaseDetails?: boolean; // Released tab: closed by a file import, no release figures
   marketValue: number | null;
   ltv: number | null;
   riskTier?: ReportRiskTier; // Active tab only
@@ -920,7 +921,7 @@ function ReportsPageContent() {
           ) : (
             // Released: Customer | Date | Released | Pledge | Net Wt | Loan | Interest | Receivable | LTV | Status
             (() => {
-            const gridCols = "1.2fr 0.9fr 0.9fr 1fr 0.7fr 1fr 1fr 1fr 0.6fr 0.7fr";
+            const gridCols = "1.2fr 0.9fr 0.9fr 1fr 0.7fr 1fr 1fr 1fr 0.6fr 1.2fr";
             return (
             <div className="w-full">
               <div
@@ -955,15 +956,21 @@ function ReportsPageContent() {
                   </div>
                   <div className="text-right font-semibold text-[#2C2C2C]">{formatINR(p.loanAmount)}</div>
                   <div className="text-right font-semibold text-[#2C2C2C]">
-                    {p.interestAccrued > 0 ? formatINR(p.interestAccrued) : <span className="text-[#9E9E9E]">—</span>}
+                    {p.interestAccrued > 0 && !p.noReleaseDetails ? formatINR(p.interestAccrued) : <span className="text-[#9E9E9E]">—</span>}
                   </div>
                   <div className="text-right font-semibold text-[#2C2C2C]">
-                    {p.receivableAmount != null ? formatINR(p.receivableAmount) : formatINR(p.loanAmount)}
+                    {p.noReleaseDetails ? (
+                      <span className="text-[#9E9E9E]">—</span>
+                    ) : p.receivableAmount != null ? formatINR(p.receivableAmount) : formatINR(p.loanAmount)}
                   </div>
                   <div className="text-right font-semibold" style={{ color: ltvTierColor(p.ltv) }}>
                     {p.ltv != null ? `${p.ltv.toFixed(1)}%` : "—"}
                   </div>
-                  <StatusPill status={p.status} />
+                  {p.noReleaseDetails ? (
+                    <div className="text-right text-[11px] text-[#6F6F6F]">Imported — no release details</div>
+                  ) : (
+                    <StatusPill status={p.status} />
+                  )}
                 </div>
               ))}
             </div>
