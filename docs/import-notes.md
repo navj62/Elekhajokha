@@ -104,7 +104,7 @@ Owner decisions are in `docs/import-feature.md` §3 (released / sold pledges, st
 
 **Routes** (all `maxDuration = 60`, all start with `requireImportAccess()`, no request body):
 - `POST /api/import/[id]/commit`: start. Re-stages with the shop's customers and item types as they are now. Blocked → the fresh result is saved (the owner sees the new problems) and the reply is 409 `BLOCKED` with the blocker numbers. Nothing to import → 409 `NOTHING_TO_IMPORT`. Else, in one transaction: lock the `users` row, another import of the shop is `COMMITTING` → 409 `COMMIT_IN_PROGRESS`, then the re-stage and `IN_REVIEW → COMMITTING` as one compare-and-set on `revision` (a second start → 409). `saveStage` was split: its body is now `writeStage(tx, …, { from, to })`, shared by both.
-- `POST …/commit/chunk`: the next chunk. Locks the import row (`FOR UPDATE`), so two clicks are serialized and the second finds its rows already recorded. Replies `{ status, done, progress }`; the last one carries `counts`. It also continues a commit whose browser tab was closed (the import is still `COMMITTING`).
+- `POST …/commit/chunk`: the next chunk. Locks the import row (`FOR UPDATE`), so two clicks are serialized and the second finds its rows already recorded. Replies `{ status, done, progress }`; the last one carries `counts`. A chunk that finds the import already `COMMITTED` (a second click, another tab) answers the same: `done`, the saved `counts`, and progress derived from them (the staged rows are gone by then). It also continues a commit whose browser tab was closed (the import is still `COMMITTING`).
 - `POST …/commit/resume`: `FAILED → COMMITTING` under the same lock and one-commit rule.
 - `POST …/undo`: from `COMMITTED` or `FAILED`.
 - While `COMMITTING`, `FAILED`, `COMMITTED` or `UNDONE`, every staging route answers 409 (no code change was needed: they all require `IN_REVIEW` or an open status).
@@ -136,6 +136,8 @@ Owner decisions are in `docs/import-feature.md` §3 (released / sold pledges, st
 | `PLEDGE_CHANGED` | the pledge's fingerprint differs, or it no longer equals its one `IMPORTED` audit row |
 | `CUSTOMER_CHANGED` | a created customer's fingerprint differs |
 | `CUSTOMER_HAS_OTHER_PLEDGES` | a created customer has a pledge this import did not create |
+
+**Locks, before any check** (Phase 6 review): the import row, then the created pledges that still exist (`FOR UPDATE`, id order `COLLATE "C"`), then the created customers (same). Without the customer lock, a pledge inserted for a created customer after the checks was deleted with it (cascade), and a customer edit in that window was lost. With it, a racing new pledge, cash entry, customer edit or another import's chunk linking to that customer waits, then fails cleanly on the missing customer (the chunk as `LINKED_CUSTOMER_GONE`); or it came first and undo is refused. Pledges before customers matches the release / sale / payment paths, which lock a pledge and then reach its customer through a foreign key. Every statement carries the shop's id; the created ids are read through the import's own row (`imports."userId"`).
 
 Then: `IMPORTED` audits → the created pledges (items and alerts cascade) → created customers → created item types that no pledge item of the shop still uses (`itemTypesKept` counts the ones left). Linked customers and linked types are never touched. A pledge the owner already deleted matches nothing and is skipped. A `FAILED` import's staged data is deleted too. Records stay; status `UNDONE`.
 
@@ -178,7 +180,13 @@ Imported released pledges have `status = RELEASED`, a release date, and no inter
 
 An imported `SOLD` pledge has a sale price, no `SOLD` audit and no inventory item: the release / sell pages' closed card shows the sale price as the acquisition cost and, because the receivable is empty, **the whole sale price as "cash paid to customer"**. It appears in no inventory list and no sales figure.
 
-## Known edge cases (Phase 3, accepted)
+## Known edge cases (accepted)
+
+### Phase 6
+
+- **Undo can delete an import-created item type that a brand-new pledge used a moment before.** Undo decides "no pledge or inventory item uses this label" without a lock on the catalogue; a pledge created in another tab between that read and the delete (pledge create checks the label against the catalogue, then stores it) keeps its label as plain text, while the type itself is gone from the catalogue and the dropdown. No data is lost and nothing breaks (`PledgeItem.itemType` is a string, not a reference); the owner can re-create the type. Owner decision (Phase 6 review): not fixed.
+
+### Phase 3
 
 Found in the verification reviews; none changes a confirmed number. Phase 4/5 should not be surprised by them.
 
