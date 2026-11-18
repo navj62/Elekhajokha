@@ -168,9 +168,10 @@ Imported released pledges have `status = RELEASED`, a release date, and no inter
 | Where | What happens |
 |---|---|
 | Pledge detail (`GET …/pledges/[pledgeId]`, page and `PledgeDetailMobile`) | `closingAudit` is null; the page falls back to the pledge row. Closed date is shown; settled amount and interest show as empty; market value, LTV and prices at release are empty. |
-| Release page, closed card | Release date is shown. **"Receivable" shows ₹0** (`receivableAmount ?? 0`). |
-| Sell page, RELEASED card | Same ₹0. |
-| Reports → Released tab and its xlsx / PDF export | The pledge **is listed** (the tab filters on status + `releaseDate`). Interest accrued shows **0**; the receivable column and the receivable total use **the loan amount** (`receivableAmount ?? loanAmount`); LTV empty. So the totals read as if these loans were repaid with no interest. |
+| Release page, closed card | Release date is shown. ~~"Receivable" shows ₹0~~ Fixed in `f311092`: "—" and "Imported — no release details". |
+| Sell page, RELEASED card | ~~Same ₹0~~ Fixed in `f311092`, same as the release page. |
+| Reports → Released tab and its xlsx / PDF export | The pledge **is listed** (the tab filters on status + `releaseDate`). ~~Interest 0, receivable = loan, in rows and totals~~ Fixed in `f311092`: "—" for both, the status reads "Imported — no release details", and the row is left out of the interest and receivable totals (the loan total keeps it). |
+| Customer page (`app/(CustomersDetails)/customers/[customerId]/page.tsx`) | Re-checked in the Phase 6 review: no ₹0, no crash. The pledge list shows loan, dates and status only. "Repaid" sums the loans of `RELEASED` pledges, so an imported released loan counts as repaid. See the `SOLD` paragraph below for "Outstanding". |
 | Reports summary strip | Counted as a released pledge. |
 | Customer financial summary | Counted in `released`. **Not in** lifetime interest earned or the settlements list (both read `RELEASED` audits). |
 | Dashboard monthly performance | Counted in "pledges released" for its release month (if within 12 months). **Not in** amount received or interest received (audit-based). |
@@ -178,7 +179,15 @@ Imported released pledges have `status = RELEASED`, a release date, and no inter
 | Risk job, LTV page, Active report | Not included (they read open pledges only). |
 | Pledge delete | Refused (released). Undo removes it. |
 
-An imported `SOLD` pledge has a sale price, no `SOLD` audit and no inventory item: the release / sell pages' closed card shows the sale price as the acquisition cost and, because the receivable is empty, **the whole sale price as "cash paid to customer"**. It appears in no inventory list and no sales figure.
+An imported `SOLD` pledge has a sale price, no `SOLD` audit and no inventory item. ~~The release / sell pages' closed card showed the whole sale price as "cash paid to customer"~~ Fixed in `f311092`: the card shows "Sale Price" and "Imported — no release details", with no cash paid and no loss note. It appears in no inventory list and no sales figure.
+
+**Re-checked in the Phase 6 review (read-only, nothing changed).** An imported `RELEASED` or `SOLD` pledge (`receivableAmount` null, no closing audit) on the three screens. None crashes and none shows ₹0. Two show a misleading amount:
+
+| Where | What happens |
+|---|---|
+| Customer portal, `app/view/[token]/page.tsx:146-156` and `:174-181` | **Misleading, and seen by the customer.** Every pledge that is not `RELEASED` gets live interest from its pledge date to today, and is added to the headline "Total due" (`:225`). Its card (`:331-355`) shows "Loan Amount", "Interest Till Date" and "Total Due". An imported `SOLD` pledge from years ago therefore shows years of interest as still owed. Imported `RELEASED`: "This pledge has been settled.", not in the total (correct). Not specific to imports (a pledge sold to inventory in the app is shown the same way), but an import can bring many old `SOLD` pledges at once. |
+| Customer page, `app/(CustomersDetails)/customers/[customerId]/page.tsx:336-339`, shown at `:704-709` | **Misleading.** "Outstanding" = total loan − loans of `RELEASED` pledges, so every `SOLD` pledge's loan counts as outstanding, as if the customer still owed it. Same for pledges sold in the app. |
+| Financial summary, `app/api/customers/[customerId]/financial-summary/route.ts:150-173`, `:378-396`; page `…/financial-summary/page.tsx:776-835` | Correct, if sparse. The "Sold to shop" table lists an imported `SOLD` pledge with "—" for closed on, amount owed, acquisition cost, cash to customer, net position and status (it has no inventory item); the sale price from the file is not shown. Imported `RELEASED` pledges count in "released" but not in settlements, interest earned or principal settled (audit-based), and the page notes the gap (`settlementGap`, `:405`). `SOLD` pledges stay out of the risk pipeline (`status: { not: "SOLD" }`, route `:189`). |
 
 ## Known edge cases (accepted)
 
@@ -204,6 +213,6 @@ Found in the verification reviews; none changes a confirmed number. Phase 4/5 sh
 - `npm run build` prints `GET /api/market-rates failed: Dynamic server usage ... used headers` while collecting pages. The build still succeeds. The route is not part of the import feature and was not touched; whether the message is older than this branch was not checked.
 - `app/api/customers/[customerId]/pledges/route.ts` accepts any `pledgeDate` string (already listed in CLAUDE.md "Known gaps"). The import validates dates itself (`targetSchema.ts`: real calendar date, 1990-01-01 to tomorrow).
 - The customer portal (`app/view/[token]/page.tsx`) treats every pledge that is not `RELEASED` as open: a `SOLD` pledge gets live interest and is added to the total due. Not specific to imports (a pledge sold to inventory in the app behaves the same), but an import can create `SOLD` pledges, so their customers' portal would show them as due. Not touched.
-- Release page and sell page closed cards show `₹0` for a missing receivable, and for `SOLD` derive "cash paid" from it (see "A RELEASED pledge with no RELEASED audit row" above). Correct for pledges closed in the app; misleading for imported closed pledges. Not touched.
-- Reports → Released: a released pledge without figures shows interest 0 and its loan amount as the receivable, in rows and totals. Same cause. Not touched.
+- ~~Release page and sell page closed cards show `₹0` for a missing receivable~~ and ~~Reports → Released shows interest 0 and the loan as the receivable~~: fixed in `f311092` for imported closed pledges (see the table above).
+- Customer page "Outstanding" counts the loans of `SOLD` pledges as outstanding (`app/(CustomersDetails)/customers/[customerId]/page.tsx:336-339`). Not specific to imports. Not touched.
 - `rm -rf .next` was not run after the Phase 6 migration (the command was not permitted in the session). Clear it before the next `next dev`.
