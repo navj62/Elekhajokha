@@ -492,7 +492,11 @@ export async function commitChunk(
 export function failureCodeOf(err: unknown): CommitFailureCode {
   if (err instanceof CommitFailure) return err.code;
   if (err instanceof CommitDataError) return "ROW_INVALID";
-  if ((err as { code?: unknown } | null)?.code === "P2028") return "TIMEOUT";
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === "P2028") return "TIMEOUT";
+  // A foreign key failed: the only rows a chunk references that it did not just write are linked
+  // customers, so one was removed while the chunk waited (an undo of the import that created it).
+  if (code === "P2003") return "LINKED_CUSTOMER_GONE";
   return "UNEXPECTED";
 }
 
@@ -538,24 +542,23 @@ const createdIds = (importId: string, entityType: "PLEDGE" | "CUSTOMER") => Pris
  * Every check and every delete is one statement that works inside the
  * database from the import's records: nothing is downloaded, so the time does
  * not grow with what the import holds. Each statement carries the shop's id.
- * `trace` receives how long each step took (tests print it).
+ * `trace` receives how long each step took (tests print it), and is awaited:
+ * a test can pause undo after a step to run another request alongside it.
  */
 export async function undoImport(
   userId: string,
   importId: string,
   now = new Date(),
-  trace?: (step: string, ms: number) => void,
+  trace?: (step: string, ms: number) => void | Promise<void>,
 ): Promise<UndoResult> {
   const pledgeIds = createdIds(importId, "PLEDGE");
   const customerIds = createdIds(importId, "CUSTOMER");
   return prisma.$transaction(async (tx) => {
     const timed = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
       const started = performance.now();
-      try {
-        return await run();
-      } finally {
-        trace?.(step, performance.now() - started);
-      }
+      const result = await run();
+      await trace?.(step, performance.now() - started);
+      return result;
     };
     const count = async (step: string, query: Prisma.Sql): Promise<number> =>
       timed(step, async () => (await tx.$queryRaw<{ n: number }[]>(query))[0]?.n ?? 0);
@@ -574,6 +577,21 @@ export async function undoImport(
           WHERE p."id" IN ${pledgeIds} AND c."userId" = ${userId}
           ORDER BY p."id" COLLATE "C"
           FOR UPDATE OF p) locked`,
+    );
+    // Then the customers it created, also in id order, before any check. Deleting a customer
+    // cascades to its pledges, so a pledge inserted after the checks would be lost with it.
+    // This lock holds back what could add to or change them until undo ends: a new pledge or a
+    // cash entry (their foreign key waits on it) and a customer edit. They then fail cleanly on
+    // the missing customer, or undo was refused. Pledges first, then customers: the release,
+    // sale and payment paths lock a pledge and then touch its customer through a foreign key.
+    await count(
+      "lock customers",
+      Prisma.sql`
+        SELECT count(*)::int AS n FROM (
+          SELECT c."id" FROM "customers" c
+          WHERE c."id" IN ${customerIds} AND c."userId" = ${userId}
+          ORDER BY c."id" COLLATE "C"
+          FOR UPDATE OF c) locked`,
     );
 
     const found: [UndoReasonCode, number][] = [

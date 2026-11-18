@@ -24,6 +24,8 @@ import { metalContent } from "../../lib/weights";
 const RUN = process.env.IMPORT_DB_TESTS === "1";
 const IMPORT_DEV_ENDPOINT = "ep-wandering-rain-azjspi5o";
 const CRON_SECRET = "import-db-test-cron-secret-0123456789abcdef";
+/** How long undo pauses after its checks in the race tests: several round trips to import-dev. */
+const RACE_PAUSE_MS = 3_000;
 
 const session = vi.hoisted(() => ({ clerkUserId: null as string | null }));
 vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: session.clerkUserId }) }));
@@ -728,6 +730,111 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "COMMITTED" });
   }, 120_000);
 
+  // ─── Undo racing another request ─────────────────────────────────────────
+  //
+  // Undo is paused right after its last check (the "other pledges" step) while
+  // another request runs in a second connection. Whatever the order, nothing
+  // the other request wrote may be lost: either it waits and then fails
+  // cleanly, or undo is refused. Undo itself never fails with a raw error.
+
+  /** Runs undo, and `other` in the pause after undo's checks. Undo's outcome, and the other request's. */
+  async function undoRacing<T>(owner: Shop, id: string, other: () => Promise<T>) {
+    let started: Promise<{ ok: true; value: T } | { ok: false; err: unknown }> | undefined;
+    const undone = await store
+      .undoImport(owner.id, id, new Date(), async (step) => {
+        if (step !== "other pledges") return;
+        started = other().then(
+          (value) => ({ ok: true as const, value }),
+          (err: unknown) => ({ ok: false as const, err }),
+        );
+        // Long enough for the other request to finish if nothing holds it back.
+        await new Promise((resolve) => setTimeout(resolve, RACE_PAUSE_MS));
+      })
+      .then(
+        (removed) => ({ status: 200, removed }),
+        (err: unknown) => ({ status: err instanceof Error && "status" in err ? Number((err as { status: unknown }).status) : 0, err }),
+      );
+    if (!started) throw new Error("undo did not reach its last check");
+    return { undone, other: await started };
+  }
+
+  it("undo racing a new pledge for a created customer: the pledge is never lost", async () => {
+    const owner = await shop("race_pledge");
+    const id = await review([row()]);
+    await commit(id);
+    const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
+
+    const { undone, other } = await undoRacing(owner, id, () =>
+      prisma.pledge.create({
+        data: { customerId: customer.id, pledgeDate: new Date("2026-11-01"), loanAmount: "1000", interestRate: "24", compoundingDuration: "YEARLY", status: "ACTIVE" },
+        select: { id: true },
+      }),
+    );
+    expect([200, 409]).toContain(undone.status);
+    if (other.ok) {
+      // The pledge was written: it must still be there, and undo must have been refused.
+      expect(await prisma.pledge.count({ where: { id: other.value.id } })).toBe(1);
+      expect(undone.status).toBe(409);
+    } else {
+      // It waited for undo and then failed on the missing customer.
+      expect(other.err).toMatchObject({ code: "P2003" });
+      expect(undone.status).toBe(200);
+    }
+  }, 120_000);
+
+  it("undo racing an edit of a created customer: the edit is never lost", async () => {
+    const owner = await shop("race_edit");
+    const id = await review([row()]);
+    await commit(id);
+    const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
+
+    const { undone, other } = await undoRacing(owner, id, async () =>
+      reply(await app.customer.PATCH(jsonRequest("PATCH", { address: "New Colony" }), { params: Promise.resolve({ customerId: customer.id }) })),
+    );
+    expect([200, 409]).toContain(undone.status);
+    expect(other.ok).toBe(true);
+    if (!other.ok) return;
+    if (other.value.status === 200) {
+      expect(await prisma.customer.findUnique({ where: { id: customer.id } })).toMatchObject({ address: "New Colony" });
+      expect(undone.status).toBe(409);
+    } else {
+      // It waited for undo, and the customer was gone: a clean 404.
+      expect(other.value.status).toBe(404);
+      expect(undone.status).toBe(200);
+    }
+  }, 120_000);
+
+  it("undo racing another import's chunk that links to the same customer: that import's pledges are never lost", async () => {
+    const owner = await shop("race_link");
+    const first = await review([row()]);
+    await commit(first);
+    const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
+
+    // A second file names the same person; the owner links the row to the customer the first import created.
+    const second = await review([row({ No: "B-201" })]);
+    const linked = await h.api.answers(second, { existingCustomers: { "customer:2": { action: "LINK", customerId: customer.id } } });
+    expect(linked.body.blockers).toMatchObject({ blocked: false });
+    expect((await h.api.commit(second)).status).toBe(200);
+
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { undone, other } = await undoRacing(owner, first, () => service.runChunk(owner.id, second));
+    log.mockRestore();
+    expect([200, 409]).toContain(undone.status);
+    // Every pledge the second import recorded still exists.
+    const records = await prisma.importedRecord.findMany({ where: { importId: second, entityType: "PLEDGE" }, select: { entityId: true } });
+    expect(await prisma.pledge.count({ where: { id: { in: records.map((record) => record.entityId) } } })).toBe(records.length);
+    if (other.ok) {
+      expect(records).toHaveLength(1);
+      expect(undone.status).toBe(409);
+    } else {
+      // It waited for undo, then stopped cleanly: FAILED, nothing written, the reason named.
+      expect(other.err).toMatchObject({ status: 500, code: "COMMIT_FAILED", extra: { reason: "LINKED_CUSTOMER_GONE" } });
+      expect(records).toHaveLength(0);
+      expect(undone.status).toBe(200);
+      expect(await prisma.import.findUnique({ where: { id: second } })).toMatchObject({ status: "FAILED" });
+    }
+  }, 180_000);
+
   it("2,000 pledges: every chunk finishes well inside the function limit", async () => {
     const owner = await shop("big");
     const towns = ["Khargone", "Sanawad", "Barwaha", "Kasrawad"];
@@ -771,7 +878,9 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     const steps: string[] = [];
     t = performance.now();
     const removed = await store
-      .undoImport(owner.id, id, new Date(), (step, took) => steps.push(`${step} ${Math.round(took)}`))
+      .undoImport(owner.id, id, new Date(), (step, took) => {
+        steps.push(`${step} ${Math.round(took)}`);
+      })
       .finally(() => console.log(`[import undo timing] 2,000 pledges: ${round(performance.now() - t)}  (${steps.join(", ")} ms)`));
     const undoMs = performance.now() - t;
     expect(removed).toMatchObject({ pledges: 2000, customers: have.customers });
