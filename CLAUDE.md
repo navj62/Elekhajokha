@@ -621,6 +621,8 @@ Summary of what a security audit verified, so future reviews don't re-litigate s
 
 ### Known accepted risk (not a blocker)
 - **Subscription status is NOT enforced on any data-mutating API route.** `SubscriptionGuard` is a client component; `proxy.ts` enforces sign-in only. A lapsed user holding a valid Clerk session can still call mutating endpoints. Because every route remains correctly tenant-scoped, this is **revenue leakage, not a data-exposure risk**. If enforcement becomes a product requirement, it belongs in a shared server-side guard, not per-route.
+
+
 # Import feature: rules for Claude Code
 
 These rules apply to all work on the Excel/CSV import feature.
@@ -673,3 +675,5 @@ Do not ask about routine implementation details (variable names, helper structur
 - Tests include a cross-tenant test: shop A cannot read, edit, commit or undo shop B's import.
 - No personal data (names, mobile numbers, Aadhaar, file contents) in logs, and nothing sent to the AI beyond the masked sample defined in the spec.
 - End every phase with: what was built, files changed, how it was tested, decisions you made on your own, and open questions.
+
+For this feature, ignore any earlier instruction in this file about .env.prod.local or running commands against the production database. Never run anything against production.
