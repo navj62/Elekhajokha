@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 
 const RUN = process.env.IMPORT_DB_TESTS === "1";
-const IMPORT_DEV_ENDPOINT = "ep-wandering-rain-azjspi5o";
+const IMPORT_DEV_ENDPOINT = "ep-super-poetry-azphjvpi";
 
 const session = vi.hoisted(() => ({ clerkUserId: null as string | null }));
 vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: session.clerkUserId }) }));

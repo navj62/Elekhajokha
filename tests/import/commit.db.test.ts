@@ -22,7 +22,7 @@ import type { FieldKey } from "../../lib/import/ai/fields";
 import { metalContent } from "../../lib/weights";
 
 const RUN = process.env.IMPORT_DB_TESTS === "1";
-const IMPORT_DEV_ENDPOINT = "ep-wandering-rain-azjspi5o";
+const IMPORT_DEV_ENDPOINT = "ep-super-poetry-azphjvpi";
 const CRON_SECRET = "import-db-test-cron-secret-0123456789abcdef";
 /** How long undo pauses after its checks in the race tests: several round trips to import-dev. */
 const RACE_PAUSE_MS = 3_000;
