@@ -1100,6 +1100,35 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0, items: 0, audits: 0 });
   }, 180_000);
 
+  it("undo that Postgres cancels because of a real deadlock is run again and succeeds", { retry: 2, timeout: 180_000 }, async () => {
+    const owner = await shop(`deadlock_${Math.random().toString(36).slice(2)}`);
+    const id = await review([row()]);
+    await commit(id);
+    const pledge = await prisma.pledge.findFirstOrThrow({ where: { customer: { userId: owner.id } } });
+
+    // The rival holds the customer, waits until undo (which holds the pledge) is waiting for it, then asks for
+    // the pledge. Undo started waiting first, so it is the one Postgres checks and cancels (40P01).
+    let rivalReady: () => void = () => {};
+    const ready = new Promise<void>((resolve) => (rivalReady = resolve));
+    const rival = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "customers" WHERE id = ${pledge.customerId} FOR UPDATE`;
+        const pid = await pidOf(tx);
+        rivalReady();
+        await waitUntilBlockedBy(pid, "undo");
+        await tx.$queryRaw`SELECT id FROM "pledges" WHERE id = ${pledge.id} FOR UPDATE`;
+      },
+      { timeout: 20_000 },
+    );
+    await ready;
+    const steps: string[] = [];
+    const [undone] = await Promise.all([store.undoImport(owner.id, id, new Date(), (step) => void steps.push(step)), rival]);
+    expect(undone).toMatchObject({ pledges: 1, customers: 1 });
+    // "lock" (the pledges) ran once per attempt.
+    expect(steps.filter((step) => step === "lock").length).toBeGreaterThanOrEqual(2);
+    expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0 });
+  });
+
   it("the shop lock of undo does not hold back the cash book: a manual entry is written while undo runs", async () => {
     const owner = await shop("lock_strength");
     const id = await review([row()]);

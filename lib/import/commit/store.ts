@@ -19,6 +19,7 @@ import { ImportHttpError, conflict, notFound } from "../review/http";
 import type { ImportStatusName, StoredRowData, StoredStaged } from "../review/restage";
 import { STAGE_TX, type StageSave, lockUser, writeStage } from "../review/store";
 import { CommitDataError, type CustomerWrite, type PledgeWrite, buildCustomer, buildPledge } from "./build";
+import { isDeadlock, retryOnDeadlock } from "./deadlock";
 import { CUSTOMER_FINGERPRINT, PLEDGE_FINGERPRINT, PLEDGE_MATCHES_AUDIT } from "./fingerprintSql";
 
 type Tx = Prisma.TransactionClient;
@@ -36,7 +37,7 @@ export const CUSTOMERS_PER_CHUNK = 500;
 /** A chunk or an undo: well inside the routes' maxDuration of 60 s. */
 export const COMMIT_TX = { timeout: 30_000, maxWait: 5_000 } as const;
 
-export type CommitFailureCode = "LINKED_CUSTOMER_GONE" | "ITEM_TYPE_GONE" | "ROW_INVALID" | "TIMEOUT" | "UNEXPECTED";
+export type CommitFailureCode = "LINKED_CUSTOMER_GONE" | "ITEM_TYPE_GONE" | "ROW_INVALID" | "TIMEOUT" | "BUSY" | "UNEXPECTED";
 
 /**
  * Why a chunk stopped. Its message is the code only, so a log of it never
@@ -60,6 +61,7 @@ export const FAILURE_MESSAGE: Record<CommitFailureCode, string> = {
   ITEM_TYPE_GONE: "An item type this import uses was deleted. Re-create this item type, or undo the import.",
   ROW_INVALID: "A row could not be imported. Undo the import, or try again.",
   TIMEOUT: "The import took too long and stopped. Nothing was lost. Resume to continue.",
+  BUSY: "Other changes were being saved at the same time, so the import stopped. Nothing was lost. Resume to continue.",
   UNEXPECTED: "The import stopped. Nothing was lost. Resume to continue.",
 };
 
@@ -494,7 +496,8 @@ async function committedReply(tx: Tx, userId: string, importId: string): Promise
 /**
  * One chunk: the next `size.pledges` pledges with their customers, or, when
  * no pledge is left, the next customers that have none. When nothing is left
- * the import is finished in the same transaction.
+ * the import is finished in the same transaction. A chunk that Postgres
+ * cancels because of a deadlock has written nothing and is run again.
  */
 export async function commitChunk(
   userId: string,
@@ -502,6 +505,10 @@ export async function commitChunk(
   size: { pledges: number; customers: number } = { pledges: PLEDGES_PER_CHUNK, customers: CUSTOMERS_PER_CHUNK },
   now = new Date(),
 ): Promise<ChunkResult> {
+  return retryOnDeadlock(() => commitChunkOnce(userId, importId, size, now));
+}
+
+async function commitChunkOnce(userId: string, importId: string, size: { pledges: number; customers: number }, now: Date): Promise<ChunkResult> {
   return prisma.$transaction(async (tx) => {
     const status = await lockImport(tx, userId, importId);
     if (status === null) throw notFound();
@@ -544,6 +551,7 @@ export async function commitChunk(
 export function failureCodeOf(err: unknown): CommitFailureCode {
   if (err instanceof CommitFailure) return err.code;
   if (err instanceof CommitDataError) return "ROW_INVALID";
+  if (isDeadlock(err)) return "BUSY";
   const code = (err as { code?: unknown } | null)?.code;
   if (code === "P2028") return "TIMEOUT";
   // A foreign key failed: the only rows a chunk references that it did not just write are linked
@@ -612,11 +620,28 @@ const createdIds = (userId: string, importId: string, entityType: "PLEDGE" | "CU
  * the customers or item types a newer one uses. Both are checked under the
  * shop's import lock, which a commit start and a resume take as well, so
  * neither can happen while undo runs.
+ *
+ * Cancelled by Postgres because of a deadlock, it has removed nothing and is
+ * run again (deadlock.ts), steps and trace included.
  */
 export async function undoImport(
   userId: string,
   importId: string,
   now = new Date(),
+  trace?: (step: string, ms: number, tx: Tx) => void | Promise<void>,
+): Promise<UndoResult> {
+  try {
+    return await retryOnDeadlock(() => undoOnce(userId, importId, now, trace));
+  } catch (err) {
+    if (!isDeadlock(err)) throw err;
+    throw new ImportHttpError(503, "UNDO_BUSY", "Other changes were being saved at the same time. Nothing was removed. Try the undo again.");
+  }
+}
+
+async function undoOnce(
+  userId: string,
+  importId: string,
+  now: Date,
   trace?: (step: string, ms: number, tx: Tx) => void | Promise<void>,
 ): Promise<UndoResult> {
   const pledgeIds = createdIds(userId, importId, "PLEDGE");
