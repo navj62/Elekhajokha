@@ -493,6 +493,38 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await prisma.pledgeItemType.count({ where: { id: again.id } })).toBe(1);
   }, 180_000);
 
+  it.each([
+    // "कड़ी" typed with the precomposed U+095C; the file and the import have U+0921 U+093C.
+    ["a Hindi type re-created with a precomposed letter", "क\u0921\u093Cी", "क\u095Cी"],
+    ["a type re-created with two spaces", "Nath Set", "Nath  Set"],
+  ])("%s is recognised on resume", async (name, label, again) => {
+    const owner = await shop(`type_${name.replace(/\W+/g, "_")}`);
+    expect(again).not.toBe(label);
+    const id = await review([row({ Item: label }), row({ No: "A-102", Name: "Lata Kushwaha", Item: label })]);
+    const open = (await h.api.read(id)).body.stage as { openQuestions: { itemRows?: { key: string }[] }[] };
+    const key = open.openQuestions.flatMap((question) => question.itemRows ?? [])[0]?.key ?? "";
+    const answered = await h.api.answers(id, { itemTypes: { [key]: { action: "CREATE", label } } });
+    expect(answered.body.blockers).toMatchObject({ blocked: false });
+    expect((await h.api.commit(id)).status).toBe(200);
+    expect(await service.runChunk(owner.id, id, { pledges: 1, customers: 1 })).toMatchObject({ done: false });
+
+    const created = await prisma.pledgeItemType.findFirstOrThrow({ where: { userId: owner.id } });
+    expect(created.label).toBe(label);
+    await prisma.pledgeItemType.delete({ where: { id: created.id } });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await h.api.chunk(id)).toMatchObject({ status: 500, body: { reason: "ITEM_TYPE_GONE" } });
+    log.mockRestore();
+
+    const recreated = await prisma.pledgeItemType.create({ data: { label: again, userId: owner.id, isDefault: false } });
+    expect((await h.api.resume(id)).status).toBe(200);
+    expect((await chunks(id)).last).toMatchObject({ status: 200, body: { done: true, counts: { pledges: 2, itemTypesCreated: 0 } } });
+    expect(await prisma.importedRecord.findFirst({ where: { importId: id, entityType: "ITEM_TYPE" } })).toMatchObject({ entityId: recreated.id, action: "LINKED" });
+    // The second pledge carries the catalogue's spelling; nothing was created beside it.
+    const labels = (await prisma.pledgeItem.findMany({ where: { pledge: { customer: { userId: owner.id } } }, select: { itemType: true } })).map((item) => item.itemType);
+    expect(labels.sort()).toEqual([label, again].sort());
+    expect(await prisma.pledgeItemType.count({ where: { userId: owner.id } })).toBe(1);
+  }, 180_000);
+
   it("undo removes exactly what the import created and keeps linked customers", async () => {
     const owner = await shop("undo");
     const existing = await prisma.customer.create({ data: { userId: owner.id, name: "Gita Solanki", region: "Khargone", address: "Old Road" } });

@@ -98,12 +98,20 @@ export function looksLikeSeveralItems(text: string): boolean {
   return /[,+&]|(?:^|\s)और(?:\s|$)/.test(cleanText(text).replace(/\([^)]*\)/g, " "));
 }
 
-/** The catalogue label written exactly like `label` (case and spacing aside), or null. */
+/**
+ * The form in which two item type labels are compared, everywhere: staging,
+ * the catalogue lookup and the commit. Case, spacing and the Unicode form
+ * (कड़ी with one or two code points) do not matter.
+ */
+export function labelKey(label: string): string {
+  return label.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** The catalogue label written exactly like `label` (labelKey), or null. */
 export function findLabel(label: string, catalogue: readonly CatalogueItemType[]): string | null {
-  const plain = (text: string) => text.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
-  const wanted = plain(label);
+  const wanted = labelKey(label);
   if (wanted === "") return null;
-  return catalogue.find((type) => plain(type.label) === wanted)?.label ?? null;
+  return catalogue.find((type) => labelKey(type.label) === wanted)?.label ?? null;
 }
 
 /** Among labels that mean the same type, the one for this metal; else the one that names no metal. */

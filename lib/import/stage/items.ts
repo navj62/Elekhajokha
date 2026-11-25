@@ -13,7 +13,7 @@ import { type WeightUnit, detectWeightUnitFromHeader, normalizeWeight } from "..
 import type { CellValue, TableRow } from "../parse";
 import { PLAUSIBLE_GOLD_ITEM_MAX_GRAMS } from "../targetSchema";
 import type { ImportIssue } from "../types";
-import { cleanItemText, findLabel, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey } from "./itemType";
+import { cleanItemText, findLabel, labelKey, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey } from "./itemType";
 import { detectMetal } from "./metal";
 import { type Draft, type Run, ask, cell, edited, fileCell, has, hasFor, header, newDraft, note, rowAnswer, take } from "./run";
 import { type ItemSetupRow, type Metal, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "./types";
@@ -28,10 +28,6 @@ export const WEIGHT_UNIT_OPTIONS = ["Grams", "Kilograms", "Milligrams"];
 const UNKNOWN_UNIT = /^Unknown weight unit "(.*)"/;
 const TOLA = /^This weight is in tola/;
 
-/** Compares item type labels: case and spacing do not matter. */
-function labelKey(label: string): string {
-  return label.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
-}
 const NUMBER_TOKEN = /\d[\d,]*(?:\.\d+)?|\.\d+/;
 
 /** The line of the "Item setup" table for an item text; created on first use. */

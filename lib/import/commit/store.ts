@@ -18,6 +18,7 @@ import { prisma } from "@/lib/prisma";
 import { ImportHttpError, conflict, notFound } from "../review/http";
 import type { ImportStatusName, StoredRowData, StoredStaged } from "../review/restage";
 import { STAGE_TX, type StageSave, lockUser, writeStage } from "../review/store";
+import { labelKey } from "../stage/itemType";
 import { CommitDataError, type CustomerWrite, type PledgeWrite, buildCustomer, buildPledge } from "./build";
 import { isDeadlock, retryOnDeadlock } from "./deadlock";
 import { CUSTOMER_FINGERPRINT, PLEDGE_FINGERPRINT, PLEDGE_MATCHES_AUDIT } from "./fingerprintSql";
@@ -193,7 +194,7 @@ async function progressOf(tx: Tx, importId: string): Promise<CommitProgress> {
 
 /**
  * The approved new item types, created once. A label that meanwhile exists in
- * the shop's catalogue (compared without case) is recorded as LINKED and not
+ * the shop's catalogue (compared with labelKey, as staging does) is recorded as LINKED and not
  * created again; undo then leaves it alone.
  */
 async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels: readonly string[], now: Date): Promise<void> {
@@ -203,7 +204,7 @@ async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels:
   const missing = [...new Set(labels)].filter((label) => !have.has(typeRowId(label)));
 
   const catalogue = await tx.pledgeItemType.findMany({ where: { OR: [{ isDefault: true }, { userId }] }, select: { id: true, label: true } });
-  const byKey = new Map(catalogue.map((type) => [type.label.trim().toLowerCase(), type.id]));
+  const byKey = new Map(catalogue.map((type) => [labelKey(type.label), type.id]));
 
   // A recorded type the owner deleted since (owner decision): if the owner has re-created the
   // label, the record now points at that type as LINKED, so undo leaves it alone. If not, nothing
@@ -211,7 +212,7 @@ async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels:
   const alive = new Set(catalogue.map((type) => type.id));
   for (const record of recorded) {
     if (alive.has(record.entityId)) continue;
-    const again = byKey.get(record.importRowId.slice("type:".length).trim().toLowerCase());
+    const again = byKey.get(labelKey(record.importRowId.slice("type:".length)));
     if (again !== undefined) await tx.importedRecord.update({ where: { id: record.id }, data: { entityId: again, action: "LINKED" } });
   }
   if (missing.length === 0) return;
@@ -219,7 +220,7 @@ async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels:
   const types: { id: string; label: string; isDefault: boolean; userId: string }[] = [];
   const records: Prisma.ImportedRecordCreateManyInput[] = [];
   for (const label of missing) {
-    const key = label.trim().toLowerCase();
+    const key = labelKey(label);
     const existing = byKey.get(key);
     const id = existing ?? randomUUID();
     if (existing === undefined) {
@@ -355,9 +356,9 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
   }
   // The label as the catalogue writes it: the pledge route accepts only catalogue labels.
   const exact = new Set(catalogue.map((type) => type.label));
-  const byKey = new Map(catalogue.map((type) => [type.label.trim().toLowerCase(), type.label]));
+  const byKey = new Map(catalogue.map((type) => [labelKey(type.label), type.label]));
   const labelOf = (label: string): string => {
-    const found = exact.has(label) ? label : byKey.get(label.trim().toLowerCase());
+    const found = exact.has(label) ? label : byKey.get(labelKey(label));
     if (found === undefined) throw new CommitFailure("ITEM_TYPE_GONE", label);
     return found;
   };
