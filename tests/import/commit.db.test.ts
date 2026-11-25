@@ -493,6 +493,42 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await prisma.pledgeItemType.count({ where: { id: again.id } })).toBe(1);
   }, 180_000);
 
+  it("several deleted item types: one message names them all, also those of pledges of later chunks", async () => {
+    const owner = await shop("types_gone");
+    const id = await review([
+      row({ Item: "Kamarbandh" }),
+      row({ No: "A-102", Name: "Lata Kushwaha", Item: "Nath" }),
+      row({ No: "A-103", Name: "Mohan Verma", Item: "Kamarbandh" }),
+      row({ No: "A-104", Name: "Sunil Yadav", Item: "Bajuband" }),
+      row({ No: "A-105", Name: "Gita Solanki" }),
+    ]);
+    const answered = await h.api.answers(id, {
+      itemTypes: Object.fromEntries(["Kamarbandh", "Nath", "Bajuband"].map((label) => [label.toLowerCase(), { action: "CREATE", label }])),
+    });
+    expect(answered.body.blockers).toMatchObject({ blocked: false });
+    expect((await h.api.commit(id)).status).toBe(200);
+    const one = { pledges: 1, customers: 1 };
+    expect(await service.runChunk(owner.id, id, one)).toMatchObject({ done: false });
+    await prisma.pledgeItemType.deleteMany({ where: { userId: owner.id } });
+
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(service.runChunk(owner.id, id, one)).rejects.toMatchObject({ code: "COMMIT_FAILED", extra: { reason: "ITEM_TYPE_GONE" } });
+    const error = async () => (await prisma.import.findUnique({ where: { id } }))?.error;
+    expect(await error()).toBe('The item types "Nath", "Kamarbandh" and "Bajuband" were deleted. Re-create these item types, or undo the import.');
+
+    // One is re-created: the next stop names only what is still missing.
+    await prisma.pledgeItemType.create({ data: { label: "Nath", userId: owner.id, isDefault: false } });
+    expect((await h.api.resume(id)).status).toBe(200);
+    expect(await service.runChunk(owner.id, id, one)).toMatchObject({ done: false });
+    await expect(service.runChunk(owner.id, id, one)).rejects.toMatchObject({ extra: { reason: "ITEM_TYPE_GONE" } });
+    expect(await error()).toBe('The item types "Kamarbandh" and "Bajuband" were deleted. Re-create these item types, or undo the import.');
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/Kamarbandh|Nath|Bajuband/);
+    log.mockRestore();
+    await prisma.pledgeItemType.createMany({ data: ["Kamarbandh", "Bajuband"].map((label) => ({ label, userId: owner.id, isDefault: false })) });
+    expect((await h.api.resume(id)).status).toBe(200);
+    expect((await chunks(id)).last).toMatchObject({ status: 200, body: { done: true, counts: { pledges: 5 } } });
+  }, 180_000);
+
   it.each([
     // "कड़ी" typed with the precomposed U+095C; the file and the import have U+0921 U+093C.
     ["a Hindi type re-created with a precomposed letter", "क\u0921\u093Cी", "क\u095Cी"],

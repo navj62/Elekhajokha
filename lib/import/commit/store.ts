@@ -42,14 +42,14 @@ export type CommitFailureCode = "LINKED_CUSTOMER_GONE" | "ITEM_TYPE_GONE" | "ROW
 
 /**
  * Why a chunk stopped. Its message is the code only, so a log of it never
- * carries a value. `itemType` names a missing catalogue label for the owner's
- * message (owner decision: it is the shop's own catalogue text, shown only in
- * Import.error, never logged or put in a reply).
+ * carries a value. `detail` is for the owner's message only: `itemTypes` names
+ * the missing catalogue labels (owner decision: it is the shop's own catalogue
+ * text, shown only in Import.error, never logged or put in a reply).
  */
 export class CommitFailure extends Error {
   constructor(
     readonly code: CommitFailureCode,
-    readonly itemType?: string,
+    readonly detail: { itemTypes?: readonly string[] } = {},
   ) {
     super(code);
     this.name = "CommitFailure";
@@ -332,6 +332,26 @@ async function ensureCustomers(tx: Tx, userId: string, importId: string, rows: r
 
 const pledgeKey = (row: { customerRef: string | null; pledgeRef: string | null }) => `${row.customerRef ?? ""}\u0000${row.pledgeRef ?? ""}`;
 
+/** Item type labels, in sheet order, that pledges still to be written need and the catalogue no longer has. */
+async function missingItemTypes(tx: Tx, importId: string, known: ReadonlySet<string>): Promise<string[]> {
+  const rows = await tx.$queryRaw<{ label: string | null }[]>`
+    SELECT i.data->'values'->>'itemType' AS label
+    FROM "import_rows" p
+    JOIN "import_rows" i ON i."importId" = p."importId" AND i.kind = 'ITEM'::"ImportRowKind"
+      AND coalesce(i."pledgeRef", '') = coalesce(p."pledgeRef", '') AND coalesce(i."customerRef", '') = coalesce(p."customerRef", '')
+    WHERE p."importId" = ${importId} AND p.kind = 'PLEDGE'::"ImportRowKind"
+      AND NOT EXISTS (
+        SELECT 1 FROM "imported_records" d
+        WHERE d."importId" = p."importId" AND d."importRowId" = p.id AND d."entityType" = 'PLEDGE'::"ImportEntityType")
+    GROUP BY 1
+    ORDER BY min(i."rowNumber"), 1`;
+  const missing = new Map<string, string>();
+  for (const { label } of rows) {
+    if (label !== null && !known.has(labelKey(label)) && !missing.has(labelKey(label))) missing.set(labelKey(label), label);
+  }
+  return [...missing.values()];
+}
+
 /** Creates the pledges of the given staged rows with their items, one IMPORTED audit each, and their records. */
 async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows: readonly StagedRow[], now: Date): Promise<void> {
   const customerRefs = [...new Set(pledgeRows.map((row) => row.customerRef).filter((ref): ref is string => ref !== null))];
@@ -357,11 +377,9 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
   // The label as the catalogue writes it: the pledge route accepts only catalogue labels.
   const exact = new Set(catalogue.map((type) => type.label));
   const byKey = new Map(catalogue.map((type) => [labelKey(type.label), type.label]));
-  const labelOf = (label: string): string => {
-    const found = exact.has(label) ? label : byKey.get(labelKey(label));
-    if (found === undefined) throw new CommitFailure("ITEM_TYPE_GONE", label);
-    return found;
-  };
+  const labelOf = (label: string): string | undefined => (exact.has(label) ? label : byKey.get(labelKey(label)));
+  // Every missing label of the rest of the import is named at once, so the owner re-creates them in one go.
+  const gone = async () => new CommitFailure("ITEM_TYPE_GONE", { itemTypes: await missingItemTypes(tx, importId, new Set(byKey.keys())) });
 
   const pledges: Prisma.PledgeCreateManyInput[] = [];
   const items: Prisma.PledgeItemCreateManyInput[] = [];
@@ -371,7 +389,12 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
     const customerId = customerByRef.get(row.customerRef);
     if (customerId === undefined) throw new CommitFailure("ROW_INVALID");
     const write: PledgeWrite = buildPledge(dataOf(row).values, (itemsOf.get(pledgeKey(row)) ?? []).map((item) => dataOf(item).values));
-    const pledgeItems = write.items.map((item) => ({ ...item, itemType: labelOf(item.itemType) }));
+    const pledgeItems: typeof write.items = [];
+    for (const item of write.items) {
+      const itemType = labelOf(item.itemType);
+      if (itemType === undefined) throw await gone();
+      pledgeItems.push({ ...item, itemType });
+    }
     const id = randomUUID();
     pledges.push({
       id,
@@ -561,11 +584,19 @@ export function failureCodeOf(err: unknown): CommitFailureCode {
   return "UNEXPECTED";
 }
 
-/** What Import.error says for a thrown error: the fixed message of its code, or the item type it names. */
+const quotedList = (labels: readonly string[]): string => {
+  const quoted = labels.map((label) => `"${label}"`);
+  return quoted.length < 2 ? quoted.join("") : `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1]}`;
+};
+
+/** What Import.error says for a thrown error: the fixed message of its code, or the item types it names. */
 export function failureMessageOf(err: unknown): string {
   const code = failureCodeOf(err);
-  if (code === "ITEM_TYPE_GONE" && err instanceof CommitFailure && err.itemType !== undefined) {
-    return `The item type "${err.itemType}" was deleted. Re-create this item type, or undo the import.`;
+  const itemTypes = err instanceof CommitFailure ? (err.detail.itemTypes ?? []) : [];
+  if (code === "ITEM_TYPE_GONE" && itemTypes.length > 0) {
+    return itemTypes.length === 1
+      ? `The item type ${quotedList(itemTypes)} was deleted. Re-create this item type, or undo the import.`
+      : `The item types ${quotedList(itemTypes)} were deleted. Re-create these item types, or undo the import.`;
   }
   return FAILURE_MESSAGE[code];
 }
