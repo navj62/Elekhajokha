@@ -44,12 +44,13 @@ export type CommitFailureCode = "LINKED_CUSTOMER_GONE" | "ITEM_TYPE_GONE" | "ROW
  * Why a chunk stopped. Its message is the code only, so a log of it never
  * carries a value. `detail` is for the owner's message only: `itemTypes` names
  * the missing catalogue labels (owner decision: it is the shop's own catalogue
- * text, shown only in Import.error, never logged or put in a reply).
+ * text, shown only in Import.error, never logged or put in a reply), `row` is
+ * the file row of a customer that is gone (never the name).
  */
 export class CommitFailure extends Error {
   constructor(
     readonly code: CommitFailureCode,
-    readonly detail: { itemTypes?: readonly string[] } = {},
+    readonly detail: { itemTypes?: readonly string[]; row?: number } = {},
   ) {
     super(code);
     this.name = "CommitFailure";
@@ -58,7 +59,7 @@ export class CommitFailure extends Error {
 
 /** The fixed text stored in Import.error and shown to the owner. */
 export const FAILURE_MESSAGE: Record<CommitFailureCode, string> = {
-  LINKED_CUSTOMER_GONE: "A customer this import links to no longer exists. Undo the import, or try again.",
+  LINKED_CUSTOMER_GONE: "A customer this import links to was deleted. Undo this import, then import the file again.",
   ITEM_TYPE_GONE: "An item type this import uses was deleted. Re-create this item type, or undo the import.",
   ROW_INVALID: "A row could not be imported. Undo the import, or try again.",
   TIMEOUT: "The import took too long and stopped. Nothing was lost. Resume to continue.",
@@ -242,8 +243,10 @@ async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels:
 
 /**
  * Makes sure every given staged customer has its real customer, and returns
- * staged row id → Customer.id. A linked customer must still exist, belong to
- * this shop and not be deleted; it is read, never written.
+ * staged row id → Customer.id. A customer that is linked, or that an earlier
+ * chunk recorded, must still exist, belong to this shop and not be deleted; it
+ * is read and held until the chunk ends (FOR KEY SHARE, the lock the new
+ * pledges' foreign key takes anyway), never written.
  */
 async function ensureCustomers(tx: Tx, userId: string, importId: string, rows: readonly StagedRow[], now: Date): Promise<Map<string, string>> {
   const ids = new Map<string, string>();
@@ -255,20 +258,23 @@ async function ensureCustomers(tx: Tx, userId: string, importId: string, rows: r
   for (const record of recorded) ids.set(record.importRowId, record.entityId);
 
   const todo = rows.filter((row) => !ids.has(row.id));
-  if (todo.length === 0) return ids;
-
   const linked = todo.flatMap((row) => {
     const customerId = dataOf(row).link?.customerId;
     return customerId === undefined ? [] : [{ row, customerId }];
   });
-  if (linked.length > 0) {
-    const alive = await tx.customer.findMany({
-      where: { id: { in: linked.map((entry) => entry.customerId) }, userId, deletedAt: null },
-      select: { id: true },
-    });
+  const needed = new Map(linked.map(({ row, customerId }) => [row.id, customerId]));
+  for (const [rowId, customerId] of ids) needed.set(rowId, customerId);
+  if (needed.size > 0) {
+    const alive = await tx.$queryRaw<{ id: string }[]>`
+      SELECT c."id" FROM "customers" c
+      WHERE c."id" IN (${Prisma.join([...new Set(needed.values())])}) AND c."userId" = ${userId} AND c."deletedAt" IS NULL
+      ORDER BY c."id" COLLATE "C"
+      FOR KEY SHARE OF c`;
     const found = new Set(alive.map((customer) => customer.id));
-    if (linked.some((entry) => !found.has(entry.customerId))) throw new CommitFailure("LINKED_CUSTOMER_GONE");
+    const gone = rows.filter((row) => needed.has(row.id) && !found.has(needed.get(row.id) ?? "")).map((row) => row.rowNumber);
+    if (gone.length > 0) throw new CommitFailure("LINKED_CUSTOMER_GONE", { row: Math.min(...gone) });
   }
+  if (todo.length === 0) return ids;
 
   const created = todo.filter((row) => dataOf(row).link?.customerId === undefined);
   // A created customer is backdated to their earliest imported pledge (§3). "YYYY-MM-DD" sorts as text.
@@ -578,8 +584,9 @@ export function failureCodeOf(err: unknown): CommitFailureCode {
   if (isDeadlock(err)) return "BUSY";
   const code = (err as { code?: unknown } | null)?.code;
   if (code === "P2028") return "TIMEOUT";
-  // A foreign key failed: the only rows a chunk references that it did not just write are linked
-  // customers, so one was removed while the chunk waited (an undo of the import that created it).
+  // A foreign key failed. Besides its own import, a chunk references customers it did not just write:
+  // linked ones, and those earlier chunks of this import created. It checks and holds them first
+  // (ensureCustomers), so this is the backstop for a customer removed in a way that got past that.
   if (code === "P2003") return "LINKED_CUSTOMER_GONE";
   return "UNEXPECTED";
 }
@@ -589,7 +596,7 @@ const quotedList = (labels: readonly string[]): string => {
   return quoted.length < 2 ? quoted.join("") : `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1]}`;
 };
 
-/** What Import.error says for a thrown error: the fixed message of its code, or the item types it names. */
+/** What Import.error says for a thrown error: the fixed message of its code, with the item types or the file row it names. */
 export function failureMessageOf(err: unknown): string {
   const code = failureCodeOf(err);
   const itemTypes = err instanceof CommitFailure ? (err.detail.itemTypes ?? []) : [];
@@ -597,6 +604,9 @@ export function failureMessageOf(err: unknown): string {
     return itemTypes.length === 1
       ? `The item type ${quotedList(itemTypes)} was deleted. Re-create this item type, or undo the import.`
       : `The item types ${quotedList(itemTypes)} were deleted. Re-create these item types, or undo the import.`;
+  }
+  if (code === "LINKED_CUSTOMER_GONE" && err instanceof CommitFailure && err.detail.row !== undefined) {
+    return `A customer this import links to (file row ${err.detail.row}) was deleted. Undo this import, then import the file again.`;
   }
   return FAILURE_MESSAGE[code];
 }

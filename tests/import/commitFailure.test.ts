@@ -25,6 +25,13 @@ describe("failure messages", () => {
     expect(new CommitFailure("ITEM_TYPE_GONE", { itemTypes: ["Kamarbandh"] }).message).toBe("ITEM_TYPE_GONE");
   });
 
+  it("a deleted linked customer is named by file row, with the one way out; never 'try again'", () => {
+    expect(failureMessageOf(new CommitFailure("LINKED_CUSTOMER_GONE", { row: 5 }))).toBe(
+      "A customer this import links to (file row 5) was deleted. Undo this import, then import the file again.",
+    );
+    expect(FAILURE_MESSAGE.LINKED_CUSTOMER_GONE).toBe("A customer this import links to was deleted. Undo this import, then import the file again.");
+  });
+
   it("every other failure keeps its fixed message", () => {
     expect(failureMessageOf(new CommitFailure("LINKED_CUSTOMER_GONE"))).toBe(FAILURE_MESSAGE.LINKED_CUSTOMER_GONE);
     expect(failureMessageOf(new CommitDataError("PLEDGE"))).toBe(FAILURE_MESSAGE.ROW_INVALID);

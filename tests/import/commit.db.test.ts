@@ -431,7 +431,7 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(failed).toEqual({ status: 500, body: { error: "The import stopped. Nothing was lost.", code: "COMMIT_FAILED", reason: "LINKED_CUSTOMER_GONE" } });
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/Gita|Solanki/);
     log.mockRestore();
-    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "FAILED", error: store.FAILURE_MESSAGE.LINKED_CUSTOMER_GONE });
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "FAILED", error: "A customer this import links to (file row 5) was deleted. Undo this import, then import the file again." });
     // The failed chunk rolled back whole: still the two pledges of the first chunk.
     expect(await holdings(owner)).toMatchObject({ pledges: 2, items: 2, audits: 2 });
     // A failed import can be neither chunked nor edited.
@@ -454,6 +454,32 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(after).toMatchObject({ name: "Gita Solanki", address: "Old Road", createdAt: existing.createdAt });
     expect(after?.pledges).toHaveLength(1);
   }, 180_000);
+
+  it("a customer of an earlier chunk deleted between chunks: the stop names its file row, and undo is the way out", async () => {
+    const owner = await shop("customer_gone");
+    const existing = await prisma.customer.create({ data: { userId: owner.id, name: "Gita Solanki", region: "Khargone", address: "Old Road" } });
+    const id = await review([
+      row(),
+      row({ No: "A-102", Name: "Gita Solanki" }),
+      row({ No: "A-103", Name: "Gita Solanki" }),
+    ]);
+    const linked = await h.api.answers(id, { existingCustomers: { "customer:3": { action: "LINK", customerId: existing.id } } });
+    expect(linked.body.blockers).toMatchObject({ blocked: false });
+    expect((await h.api.commit(id)).status).toBe(200);
+    expect(await service.runChunk(owner.id, id, { pledges: 2, customers: 2 })).toMatchObject({ done: false });
+
+    // The linked customer and the pledge the first chunk gave them are removed for good.
+    await prisma.pledgeAudit.deleteMany({ where: { pledge: { customerId: existing.id } } });
+    await prisma.customer.delete({ where: { id: existing.id } });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await h.api.chunk(id)).toMatchObject({ status: 500, body: { reason: "LINKED_CUSTOMER_GONE" } });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/Gita|Solanki/);
+    log.mockRestore();
+    const message = "A customer this import links to (file row 3) was deleted. Undo this import, then import the file again.";
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "FAILED", error: message });
+    expect(await h.api.undo(id)).toMatchObject({ status: 200, body: { removed: { pledges: 1, customers: 1 } } });
+    expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0 });
+  }, 120_000);
 
   it("a created item type deleted between chunks: the commit stops naming it, and continues once the owner re-creates it", async () => {
     const owner = await shop("type_gone");
