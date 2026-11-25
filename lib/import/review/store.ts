@@ -39,9 +39,17 @@ export const OPEN_STATUSES: ImportStatusName[] = ["UPLOADED", "MAPPED", "IN_REVI
 /** Rows per insert statement (a 2,000-row sheet stages about 5,500 rows, about 2 MB of JSON). */
 const ROW_CHUNK = 6000;
 
-/** Serializes the daily-limit checks of one shop, and the start of a commit. */
+/**
+ * The shop's import lock: serializes the daily-limit checks, and the start,
+ * resume and undo of a commit. FOR NO KEY UPDATE, not FOR UPDATE: it makes the
+ * import paths wait for each other all the same, but not the foreign key of
+ * every cash entry, pledge item type and customer. A release, sale, payment or
+ * new pledge locks a pledge or customer first and reaches the users row after
+ * (through its cash entry); undo takes them in the other order, and under
+ * FOR UPDATE the two would deadlock. Import code only.
+ */
 export async function lockUser(tx: Tx, userId: string): Promise<void> {
-  await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR NO KEY UPDATE`;
 }
 
 // ─── Upload ──────────────────────────────────────────────────────────────────

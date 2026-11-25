@@ -26,6 +26,8 @@ const IMPORT_DEV_ENDPOINT = "ep-super-poetry-azphjvpi";
 const CRON_SECRET = "import-db-test-cron-secret-0123456789abcdef";
 /** How long undo pauses after its checks in the race tests: several round trips to import-dev. */
 const RACE_PAUSE_MS = 3_000;
+/** How long a race test waits for the other request to be blocked before it fails. Less than the 5 s limit of the app routes' transactions. */
+const BLOCK_WAIT_MS = 4_000;
 
 const session = vi.hoisted(() => ({ clerkUserId: null as string | null }));
 vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: session.clerkUserId }) }));
@@ -906,6 +908,45 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     return { undone, other: await started };
   }
 
+  /** The database session of an open transaction. */
+  async function pidOf(tx: Prisma.TransactionClient): Promise<number> {
+    const rows = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    if (!rows[0]) throw new Error("no pid");
+    return rows[0].pid;
+  }
+
+  /** Waits until some session is blocked by `pid`. Throws when none is: the lock under test is not holding anything back. */
+  async function waitUntilBlockedBy(pid: number, what: string): Promise<void> {
+    const until = Date.now() + BLOCK_WAIT_MS;
+    while (Date.now() < until) {
+      const rows = await prisma.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity a WHERE ${pid}::int = ANY(pg_blocking_pids(a.pid))`;
+      if ((rows[0]?.n ?? 0) > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`${what} was not blocked`);
+  }
+
+  /**
+   * Runs undo, and `other` while undo is paused right after `pauseAfter`. Undo
+   * goes on only once `other` is really waiting on one of undo's locks (or
+   * fails the test), so a slow network can never make the test pass.
+   */
+  async function undoBeside<T>(owner: Shop, id: string, pauseAfter: string, other: () => Promise<T>) {
+    let started: Promise<T> | undefined;
+    const undone = await store
+      .undoImport(owner.id, id, new Date(), async (step, _ms, tx) => {
+        if (step !== pauseAfter || started) return;
+        const pid = await pidOf(tx);
+        started = other();
+        started.catch(() => {});
+        await waitUntilBlockedBy(pid, "the other request");
+      })
+      .then((removed) => ({ status: 200, removed }));
+    if (!started) throw new Error(`undo did not reach "${pauseAfter}"`);
+    return { undone, other: await started };
+  }
+
   it("undo racing a new pledge for a created customer: the pledge is never lost", async () => {
     const owner = await shop("race_pledge");
     const id = await review([row()]);
@@ -952,36 +993,136 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     }
   }, 120_000);
 
-  it("undo racing another import's chunk that links to the same customer: that import's pledges are never lost", async () => {
-    const owner = await shop("race_link");
+  // ─── Which import can be undone, and what may not run beside undo ─────────
+
+  /** Uploads a customers-only file (one row: the harness person) and confirms its mapping. */
+  async function reviewCustomersOnly(name: string): Promise<string> {
+    const uploaded = await h.api.upload(h.csv([[name, "Khargone", "Bus Stand"]], ["Name", "Town", "Address"]));
+    if (uploaded.status !== 201) throw new Error(`upload failed: ${uploaded.status}`);
+    const id = String(uploaded.body.importId);
+    const confirmed = await h.api.confirm(id, "CUSTOMERS_ONLY", { "customer.name": "Name", "customer.region": "Town", "customer.address": "Address" });
+    if (confirmed.status !== 200) throw new Error(`confirm failed: ${confirmed.status}`);
+    return id;
+  }
+  const NOT_LATEST = { status: 409, body: { error: "Only the latest import can be undone. Undo the newer import first.", code: "NOT_LATEST_IMPORT" } };
+  const IN_PROGRESS = { status: 409, body: { error: "Another import of your shop is not finished. Finish or undo that import first.", code: "OTHER_IMPORT_IN_PROGRESS" } };
+
+  it("undo is allowed only for the latest import, also when the newer one only linked its customer", async () => {
+    const owner = await shop("undo_latest");
     const first = await review([row()]);
     await commit(first);
     const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
 
-    // A second file names the same person; the owner links the row to the customer the first import created.
+    // A customers-only file that names the same person: the owner links the row. It creates nothing.
+    const second = await reviewCustomersOnly("Ramesh Barde");
+    const linked = await h.api.answers(second, { existingCustomers: { "customer:2": { action: "LINK", customerId: customer.id } } });
+    expect(linked.body.blockers).toMatchObject({ blocked: false });
+    expect((await commit(second)).body.counts).toMatchObject({ customersCreated: 0, customersLinked: 1, pledges: 0 });
+    // And a file that is only in review: it has written nothing, so it does not count.
+    await review([row({ No: "A-109", Name: "Sunil Yadav" })]);
+
+    expect(await h.api.undo(first)).toEqual(NOT_LATEST);
+    const third = await review([row({ No: "A-102", Name: "Lata Kushwaha" })]);
+    await commit(third);
+    const have = await holdings(owner);
+    expect(await h.api.undo(first)).toEqual(NOT_LATEST);
+    expect(await h.api.undo(second)).toEqual(NOT_LATEST);
+    expect(await holdings(owner)).toEqual(have);
+
+    // Newest first, one after the other: an undone import does not count any more.
+    expect(await h.api.undo(third)).toMatchObject({ status: 200, body: { removed: { pledges: 1, customers: 1 } } });
+    expect(await h.api.undo(first)).toEqual(NOT_LATEST);
+    expect(await h.api.undo(second)).toMatchObject({ status: 200, body: { removed: { pledges: 0, customers: 0 } } });
+    expect(await prisma.customer.count({ where: { id: customer.id } })).toBe(1);
+    expect(await h.api.undo(first)).toMatchObject({ status: 200, body: { removed: { pledges: 1, customers: 1 } } });
+    expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0 });
+  }, 240_000);
+
+  it("another shop's newer import does not count", async () => {
+    const owner = await shop("undo_latest_a");
+    const mine = await review([row()]);
+    await commit(mine);
+    await shop("undo_latest_b");
+    await commit(await review([row()]));
+    session.clerkUserId = owner.clerkUserId;
+    expect(await h.api.undo(mine)).toMatchObject({ status: 200 });
+  }, 120_000);
+
+  it("undo is refused while another import is COMMITTING or FAILED; a FAILED one that wrote nothing can itself be undone", async () => {
+    const owner = await shop("undo_progress");
+    const first = await review([row()]);
+    await commit(first);
+    const second = await review([row({ No: "A-102", Name: "Lata Kushwaha" })]);
+    expect((await h.api.commit(second)).status).toBe(200);
+    const have = await holdings(owner);
+    expect(await h.api.undo(first)).toEqual(IN_PROGRESS);
+
+    await prisma.import.update({ where: { id: second }, data: { status: "FAILED" } });
+    expect(await h.api.undo(first)).toEqual(IN_PROGRESS);
+    expect(await holdings(owner)).toEqual(have);
+
+    // It never wrote a row, so it is not "the latest import that wrote anything", yet it must not stay stuck.
+    expect(await prisma.importedRecord.count({ where: { importId: second } })).toBe(0);
+    expect(await h.api.undo(second)).toMatchObject({ status: 200, body: { removed: { pledges: 0, customers: 0, itemTypes: 0 } } });
+    expect(await prisma.importRow.count({ where: { importId: second } })).toBe(0);
+    expect(await h.api.undo(first)).toMatchObject({ status: 200, body: { removed: { pledges: 1, customers: 1 } } });
+  }, 180_000);
+
+  it("a commit start waits while undo runs, then stages again: the link to a removed customer is asked anew", async () => {
+    const owner = await shop("start_waits");
+    const first = await review([row()]);
+    await commit(first);
+    const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
     const second = await review([row({ No: "B-201" })]);
     const linked = await h.api.answers(second, { existingCustomers: { "customer:2": { action: "LINK", customerId: customer.id } } });
     expect(linked.body.blockers).toMatchObject({ blocked: false });
-    expect((await h.api.commit(second)).status).toBe(200);
 
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { undone, other } = await undoRacing(owner, first, () => service.runChunk(owner.id, second));
-    log.mockRestore();
-    expect([200, 409]).toContain(undone.status);
-    // Every pledge the second import recorded still exists.
-    const records = await prisma.importedRecord.findMany({ where: { importId: second, entityType: "PLEDGE" }, select: { entityId: true } });
-    expect(await prisma.pledge.count({ where: { id: { in: records.map((record) => record.entityId) } } })).toBe(records.length);
-    if (other.ok) {
-      expect(records).toHaveLength(1);
-      expect(undone.status).toBe(409);
-    } else {
-      // It waited for undo, then stopped cleanly: FAILED, nothing written, the reason named.
-      expect(other.err).toMatchObject({ status: 500, code: "COMMIT_FAILED", extra: { reason: "LINKED_CUSTOMER_GONE" } });
-      expect(records).toHaveLength(0);
-      expect(undone.status).toBe(200);
-      expect(await prisma.import.findUnique({ where: { id: second } })).toMatchObject({ status: "FAILED" });
-    }
+    const { undone, other } = await undoBeside(owner, first, "other pledges", () => h.api.commit(second));
+    expect(undone).toMatchObject({ status: 200, removed: { customers: 1 } });
+    expect(other).toMatchObject({ status: 409, body: { code: "CONFLICT" } });
+    expect(await prisma.import.findUnique({ where: { id: second } })).toMatchObject({ status: "IN_REVIEW" });
+    // Started again: staged with the shop as it is now. The customer is gone, so the link no longer holds.
+    expect(await h.api.commit(second)).toMatchObject({ status: 200, body: { total: { customers: 1, pledges: 1 } } });
+    expect((await chunks(second)).last).toMatchObject({ status: 200, body: { counts: { customersCreated: 1, customersLinked: 0 } } });
   }, 180_000);
+
+  it("a resume waits while undo of the same import runs, and then finds it undone", async () => {
+    const owner = await shop("resume_waits");
+    const id = await review([row(), row({ No: "A-102", Name: "Lata Kushwaha" })]);
+    expect((await h.api.commit(id)).status).toBe(200);
+    expect(await service.runChunk(owner.id, id, { pledges: 1, customers: 1 })).toMatchObject({ done: false });
+    await prisma.import.update({ where: { id }, data: { status: "FAILED" } });
+
+    const { undone, other } = await undoBeside(owner, id, "other pledges", () => h.api.resume(id));
+    expect(undone).toMatchObject({ status: 200, removed: { pledges: 1, customers: 1 } });
+    expect(other).toMatchObject({ status: 409, body: { code: "NOT_FAILED" } });
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "UNDONE" });
+    expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0, items: 0, audits: 0 });
+  }, 180_000);
+
+  it("the shop lock of undo does not hold back the cash book: a manual entry is written while undo runs", async () => {
+    const owner = await shop("lock_strength");
+    const id = await review([row()]);
+    await commit(id);
+    let wrote = false;
+    await store.undoImport(owner.id, id, new Date(), async (step) => {
+      if (step !== "other pledges") return;
+      // Its foreign key reads the shop's users row. With FOR UPDATE this would wait for undo, and a
+      // release or payment (pledge first, users row after) would deadlock with it.
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SET LOCAL lock_timeout = '3s'`;
+          await tx.$executeRaw`
+            INSERT INTO "cash_days" ("id", "userId", "date", "createdAt", "updatedAt")
+            VALUES (gen_random_uuid()::text, ${owner.id}, '2026-01-01'::date, now(), now())`;
+        },
+        { timeout: 10_000 },
+      );
+      wrote = true;
+    });
+    expect(wrote).toBe(true);
+    expect(await prisma.cashDay.count({ where: { userId: owner.id } })).toBe(1);
+  }, 120_000);
 
   it("2,000 pledges: every chunk finishes well inside the function limit", async () => {
     const owner = await shop("big");

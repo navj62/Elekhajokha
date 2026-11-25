@@ -88,8 +88,14 @@ export async function loadCommitImport(userId: string, importId: string) {
   return found === null || found.status === "DISCARDED" ? null : found;
 }
 
-async function otherCommitRunning(tx: Tx, userId: string, importId: string): Promise<boolean> {
-  return (await tx.import.count({ where: { userId, status: "COMMITTING", id: { not: importId } } })) > 0;
+/** Whether another import of the shop has the given status. Only meaningful under lockUser. */
+async function otherImport(tx: Tx, userId: string, importId: string, status: "COMMITTING" | "FAILED"): Promise<boolean> {
+  return (await tx.import.count({ where: { userId, status, id: { not: importId } } })) > 0;
+}
+
+/** How many imports of the shop were undone so far: a start compares it before its re-stage and under the lock. */
+export async function undoneCount(userId: string, tx: Tx = prisma): Promise<number> {
+  return tx.import.count({ where: { userId, status: "UNDONE" } });
 }
 
 // ─── Start ───────────────────────────────────────────────────────────────────
@@ -99,11 +105,23 @@ async function otherCommitRunning(tx: Tx, userId: string, importId: string): Pro
  * transaction. The shop's User row is locked first, so two starts are
  * serialized and only one import per shop can be committing. The compare-and-
  * set on the revision makes a second start of the same import a 409.
+ *
+ * A start is also refused while another import is FAILED (owner decision): so
+ * imports write strictly one after the other, and a FAILED one is always the
+ * newest and can always be undone.
+ *
+ * `undoneBefore` is undoneCount() from before the re-stage. An undo that
+ * finished while this start waited for the lock may have removed a customer or
+ * an item type the fresh result relies on: 409, and the next start stages anew.
  */
-export async function startCommit(userId: string, importId: string, save: StageSave, now = new Date()): Promise<number> {
+export async function startCommit(userId: string, importId: string, save: StageSave, undoneBefore: number, now = new Date()): Promise<number> {
   return prisma.$transaction(async (tx) => {
     await lockUser(tx, userId);
-    if (await otherCommitRunning(tx, userId, importId)) throw conflict("COMMIT_IN_PROGRESS");
+    if (await otherImport(tx, userId, importId, "COMMITTING")) throw conflict("COMMIT_IN_PROGRESS");
+    if (await otherImport(tx, userId, importId, "FAILED")) {
+      throw new ImportHttpError(409, "OTHER_IMPORT_FAILED", "Another import stopped part-way. Resume or undo it first.");
+    }
+    if ((await undoneCount(userId, tx)) !== undoneBefore) throw conflict("CONFLICT");
     return writeStage(tx, userId, importId, save, { from: ["IN_REVIEW"], to: "COMMITTING" }, now);
   }, STAGE_TX);
 }
@@ -114,7 +132,7 @@ export async function startCommit(userId: string, importId: string, save: StageS
 export async function resumeCommit(userId: string, importId: string, now = new Date()): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await lockUser(tx, userId);
-    if (await otherCommitRunning(tx, userId, importId)) throw conflict("COMMIT_IN_PROGRESS");
+    if (await otherImport(tx, userId, importId, "COMMITTING")) throw conflict("COMMIT_IN_PROGRESS");
     const resumed = await tx.import.updateMany({
       where: { id: importId, userId, status: "FAILED" },
       data: { status: "COMMITTING", error: null, lastActivityAt: now },
@@ -585,14 +603,21 @@ const createdIds = (userId: string, importId: string, entityType: "PLEDGE" | "CU
  * Every check and every delete is one statement that works inside the
  * database from the import's records: nothing is downloaded, so the time does
  * not grow with what the import holds. Each statement carries the shop's id.
- * `trace` receives how long each step took (tests print it), and is awaited:
- * a test can pause undo after a step to run another request alongside it.
+ * `trace` receives how long each step took (tests print it) and the open
+ * transaction, and is awaited: a test can pause undo after a step to run
+ * another request alongside it.
+ *
+ * Only the shop's latest import can be undone, and only while no other import
+ * is COMMITTING or FAILED (owner decision): an older import may have created
+ * the customers or item types a newer one uses. Both are checked under the
+ * shop's import lock, which a commit start and a resume take as well, so
+ * neither can happen while undo runs.
  */
 export async function undoImport(
   userId: string,
   importId: string,
   now = new Date(),
-  trace?: (step: string, ms: number) => void | Promise<void>,
+  trace?: (step: string, ms: number, tx: Tx) => void | Promise<void>,
 ): Promise<UndoResult> {
   const pledgeIds = createdIds(userId, importId, "PLEDGE");
   const customerIds = createdIds(userId, importId, "CUSTOMER");
@@ -600,15 +625,33 @@ export async function undoImport(
     const timed = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
       const started = performance.now();
       const result = await run();
-      await trace?.(step, performance.now() - started);
+      await trace?.(step, performance.now() - started, tx);
       return result;
     };
     const count = async (step: string, query: Prisma.Sql): Promise<number> =>
       timed(step, async () => (await tx.$queryRaw<{ n: number }[]>(query))[0]?.n ?? 0);
 
+    await lockUser(tx, userId);
     const status = await lockImport(tx, userId, importId);
     if (status === null) throw notFound();
     if (status !== "COMMITTED" && status !== "FAILED") throw conflict("NOT_UNDOABLE");
+    if ((await otherImport(tx, userId, importId, "COMMITTING")) || (await otherImport(tx, userId, importId, "FAILED"))) {
+      throw new ImportHttpError(409, "OTHER_IMPORT_IN_PROGRESS", "Another import of your shop is not finished. Finish or undo that import first.");
+    }
+    // Imports write one after the other, so the order of their first records is the order of their starts.
+    // An import that wrote nothing has no record: this one then has nothing a newer import could use.
+    const newer = await count(
+      "newer imports",
+      Prisma.sql`
+        SELECT count(*)::int AS n FROM "imports" o
+        WHERE o."userId" = ${userId} AND o."id" <> ${importId} AND o."status" NOT IN ('UNDONE', 'DISCARDED')
+          AND (SELECT min(d."createdAt") FROM "imported_records" d WHERE d."importId" = o."id")
+            > (SELECT min(d."createdAt") FROM "imported_records" d JOIN "imports" i ON i."id" = d."importId" AND i."userId" = ${userId}
+               WHERE d."importId" = ${importId})`,
+    );
+    if (newer > 0) {
+      throw new ImportHttpError(409, "NOT_LATEST_IMPORT", "Only the latest import can be undone. Undo the newer import first.");
+    }
 
     // Lock the pledges that still exist, in id order: the lock the release, sale, payment and delete paths wait on.
     await count(

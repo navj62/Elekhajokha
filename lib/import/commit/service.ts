@@ -18,6 +18,7 @@ import {
   resumeCommit,
   startCommit,
   undoImport,
+  undoneCount,
 } from "./store";
 
 export type StartReply = { status: "COMMITTING"; revision: number; total: { customers: number; pledges: number; items: number } };
@@ -32,6 +33,8 @@ export async function beginCommit(userId: string, importId: string): Promise<Sta
   if (!state) throw notFound();
   if (state.status !== "IN_REVIEW" || state.mapping === null) throw conflict("NOT_IN_REVIEW");
 
+  // Counted before the shop's data is read: an undo that ends after this makes the start a 409.
+  const undoneBefore = await undoneCount(userId);
   const result = runStage(state, await loadContext(userId));
   const stage = summarize(result, state.changes);
   const save = { revision: state.revision, staged: { source: sourceMeta(state.table), stage }, rows: flatten(result) };
@@ -43,7 +46,7 @@ export async function beginCommit(userId: string, importId: string): Promise<Sta
   }
   if (result.customers.length === 0) throw conflict("NOTHING_TO_IMPORT");
 
-  const revision = await startCommit(userId, importId, save);
+  const revision = await startCommit(userId, importId, save, undoneBefore);
   return {
     status: "COMMITTING",
     revision,

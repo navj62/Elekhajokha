@@ -27,7 +27,7 @@ vi.mock("@/lib/prisma", async () => {
   };
   const queryRaw = async (...args: unknown[]) => {
     const { text, values } = record(args);
-    if (text.includes('FROM "imports"')) return [{ status: fake.status }];
+    if (text.includes('FROM "imports"') && text.includes("FOR UPDATE")) return [{ status: fake.status }];
     // The next staged rows without a record: one pledge row, no customer-only rows.
     if (text.includes("NOT EXISTS")) return values.includes("PLEDGE") ? [{ id: "row-pledge" }] : [];
     if (text.includes("count(*)::int AS n")) return [{ n: 0 }];

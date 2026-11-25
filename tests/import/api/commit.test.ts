@@ -10,7 +10,7 @@ const session = vi.hoisted(() => ({ clerkUserId: null as string | null }));
 vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: session.clerkUserId }) }));
 vi.mock("@/lib/prisma", async () => ({ prisma: (await import("./fakeDb")).fakePrisma }));
 
-import { addShop, db, resetDb } from "./fakeDb";
+import { addShop, db, hooks, resetDb } from "./fakeDb";
 import { STAGING_MUTATIONS, api, line, staged } from "./harness";
 
 const importRow = (id: string) => db.imports.find((entry) => entry.id === id) as { status: string; revision: number; error: string | null };
@@ -72,6 +72,41 @@ describe("start", () => {
     expect(importRow(second).status).toBe("IN_REVIEW");
   });
 
+  it("refused while another import of the shop has stopped part-way: it is resumed or undone first", async () => {
+    const stopped = await staged([line()]);
+    const next = await staged([line({ No: "A-102", Name: "Lata Kushwaha" })]);
+    importRow(stopped).status = "FAILED";
+    expect(await api.commit(next)).toEqual({
+      status: 409,
+      body: { error: "Another import stopped part-way. Resume or undo it first.", code: "OTHER_IMPORT_FAILED" },
+    });
+    expect(importRow(next).status).toBe("IN_REVIEW");
+    importRow(stopped).status = "UNDONE";
+    expect((await api.commit(next)).status).toBe(200);
+  });
+
+  it("another shop's stopped import does not block this shop", async () => {
+    const mine = await staged([line()]);
+    addShop("clerk_b", "user_b");
+    session.clerkUserId = "clerk_b";
+    importRow(await staged([line()])).status = "FAILED";
+    session.clerkUserId = "clerk_a";
+    expect((await api.commit(mine)).status).toBe(200);
+  });
+
+  it("an undo that ended while the start was under way makes it a 409, so the next start stages again", async () => {
+    const undone = await staged([line()]);
+    importRow(undone).status = "COMMITTED";
+    const id = await staged([line({ No: "A-102", Name: "Lata Kushwaha" })]);
+    // After the re-stage, just before the start's transaction.
+    hooks.beforeTransaction = () => {
+      importRow(undone).status = "UNDONE";
+    };
+    expect(await api.commit(id)).toMatchObject({ status: 409, body: { code: "CONFLICT" } });
+    expect(importRow(id).status).toBe("IN_REVIEW");
+    expect((await api.commit(id)).status).toBe(200);
+  });
+
   it("another shop's running commit does not block this shop", async () => {
     const mine = await staged([line()]);
     addShop("clerk_b", "user_b");
@@ -128,8 +163,8 @@ describe("chunk, resume and undo need the right state", () => {
   it("resume is refused while another import of the shop is committing", async () => {
     const failed = await staged([line()]);
     const other = await staged([line({ No: "A-102", Name: "Lata Kushwaha" })]);
-    importRow(failed).status = "FAILED";
     expect((await api.commit(other)).status).toBe(200);
+    importRow(failed).status = "FAILED";
     expect(await api.resume(failed)).toMatchObject({ status: 409, body: { code: "COMMIT_IN_PROGRESS" } });
     expect(importRow(failed).status).toBe("FAILED");
   });
