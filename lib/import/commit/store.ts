@@ -734,8 +734,9 @@ async function undoOnce(
     // Then the customers it created, also in id order, before any check. Deleting a customer
     // cascades to its pledges, so a pledge inserted after the checks would be lost with it.
     // This lock holds back what could add to or change them until undo ends: a new pledge or a
-    // cash entry (their foreign key waits on it) and a customer edit. They then fail cleanly on
-    // the missing customer, or undo was refused. Pledges first, then customers: the release,
+    // cash entry (their foreign key waits on it), a customer edit, pin or portal block. They then
+    // get an error and write nothing (the customer is gone); or they wrote first, and undo, which
+    // waits for them here before any check, is refused. Pledges first, then customers: the release,
     // sale and payment paths lock a pledge and then touch its customer through a foreign key.
     await count(
       "lock customers",

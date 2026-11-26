@@ -24,13 +24,21 @@ import { metalContent } from "../../lib/weights";
 const RUN = process.env.IMPORT_DB_TESTS === "1";
 const IMPORT_DEV_ENDPOINT = "ep-super-poetry-azphjvpi";
 const CRON_SECRET = "import-db-test-cron-secret-0123456789abcdef";
-/** How long undo pauses after its checks in the race tests: several round trips to import-dev. */
-const RACE_PAUSE_MS = 3_000;
 /** How long a race test waits for the other request to be blocked before it fails. Less than the 5 s limit of the app routes' transactions. */
 const BLOCK_WAIT_MS = 4_000;
 
 const session = vi.hoisted(() => ({ clerkUserId: null as string | null }));
 vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: session.clerkUserId }) }));
+// The real cash book. A race test can hold a money route open inside its own transaction, just before its cash entry.
+const cash = vi.hoisted(() => ({ before: null as null | ((tx: Prisma.TransactionClient) => Promise<void>) }));
+vi.mock("@/lib/cashBook", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../lib/cashBook")>();
+  const recordCashEntries: typeof real.recordCashEntries = async (tx, ...rest) => {
+    await cash.before?.(tx);
+    return real.recordCashEntries(tx, ...rest);
+  };
+  return { ...real, recordCashEntries };
+});
 
 type Reply = { status: number; body: Record<string, unknown> };
 type Shop = { id: string; clerkUserId: string };
@@ -976,31 +984,13 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
 
   // ─── Undo racing another request ─────────────────────────────────────────
   //
-  // Undo is paused right after its last check (the "other pledges" step) while
-  // another request runs in a second connection. Whatever the order, nothing
-  // the other request wrote may be lost: either it waits and then fails
-  // cleanly, or undo is refused. Undo itself never fails with a raw error.
-
-  /** Runs undo, and `other` in the pause after undo's checks. Undo's outcome, and the other request's. */
-  async function undoRacing<T>(owner: Shop, id: string, other: () => Promise<T>) {
-    let started: Promise<{ ok: true; value: T } | { ok: false; err: unknown }> | undefined;
-    const undone = await store
-      .undoImport(owner.id, id, new Date(), async (step) => {
-        if (step !== "other pledges") return;
-        started = other().then(
-          (value) => ({ ok: true as const, value }),
-          (err: unknown) => ({ ok: false as const, err }),
-        );
-        // Long enough for the other request to finish if nothing holds it back.
-        await new Promise((resolve) => setTimeout(resolve, RACE_PAUSE_MS));
-      })
-      .then(
-        (removed) => ({ status: 200, removed }),
-        (err: unknown) => ({ status: err instanceof Error && "status" in err ? Number((err as { status: unknown }).status) : 0, err }),
-      );
-    if (!started) throw new Error("undo did not reach its last check");
-    return { undone, other: await started };
-  }
+  // Undo locks the created customers before its first check and keeps them
+  // until it ends. Two orders, each against the app's real routes:
+  //  - the other request arrives while undo runs: it must wait for undo, and
+  //    then fail without having written anything;
+  //  - the other request has written but not committed when undo starts: undo
+  //    must wait for it before its first check, and is then refused.
+  // Nobody is "blocked" because a timer ran out: every test asks Postgres.
 
   /** The database session of an open transaction. */
   async function pidOf(tx: Prisma.TransactionClient): Promise<number> {
@@ -1041,50 +1031,129 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     return { undone, other: await started };
   }
 
-  it("undo racing a new pledge for a created customer: the pledge is never lost", async () => {
-    const owner = await shop("race_pledge");
+  const customerCtx = (customerId: string) => ({ params: Promise.resolve({ customerId }) });
+
+  /** A new pledge through the app's own route: the pledge, its item and its cash entry in one transaction. */
+  function createPledge(customerId: string): Promise<Reply> {
+    const fd = new FormData();
+    fd.set("loanAmount", "1000");
+    fd.set("interestRate", "24");
+    fd.set("compoundingDuration", "YEARLY");
+    fd.set("pledgeDate", "2026-11-01");
+    fd.set("items", JSON.stringify([{ itemType: "Ring", metalType: "GOLD", grossWeight: "10", netWeight: "9", purity: "91.6" }]));
+    return app.pledges.POST(new NextRequest(`http://test/api/customers/${customerId}/pledges`, { method: "POST", body: fd }), customerCtx(customerId)).then(reply);
+  }
+
+  type Rival = { name: string; run: (customerId: string) => Promise<Reply>; answer: Reply };
+  const SERVER_ERROR = { status: 500, body: { error: "Server Error" } };
+  const RIVALS: Rival[] = [
+    { name: "a new pledge", run: createPledge, answer: SERVER_ERROR },
+    {
+      name: "a customer edit",
+      run: async (id) => reply(await app.customer.PATCH(jsonRequest("PATCH", { address: "New Colony" }), customerCtx(id))),
+      answer: { status: 404, body: { error: "Customer not found" } },
+    },
+    { name: "a pin", run: async (id) => reply(await app.pin.PATCH(new Request("http://test/x", { method: "PATCH" }), customerCtx(id))), answer: SERVER_ERROR },
+    { name: "a portal block", run: async (id) => reply(await app.portal.PATCH(new Request("http://test/x", { method: "PATCH" }), customerCtx(id))), answer: SERVER_ERROR },
+  ];
+
+  it.each(RIVALS)("undo racing $name: it waits for undo, then fails and leaves nothing behind", async ({ name, run, answer }) => {
+    const owner = await shop(`race_${name.replace(/\W+/g, "_")}`);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Right after the customers were compared, and again after the very last check.
+    for (const pauseAfter of ["customer values", "other pledges"]) {
+      const id = await review([row()]);
+      await commit(id);
+      const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
+
+      const { undone, other } = await undoBeside(owner, id, pauseAfter, () => run(customer.id));
+      expect(undone).toMatchObject({ status: 200, removed: { pledges: 1, customers: 1 } });
+      expect(other).toEqual(answer);
+      // Undo removed what the import created; the other request wrote nothing: no pledge, no item, no cash entry.
+      expect(await holdings(owner)).toEqual({ customers: 0, pledges: 0, items: 0, audits: 0, types: 0, cash: 0, payments: 0 });
+      expect(await prisma.cashDay.count({ where: { userId: owner.id } })).toBe(0);
+      expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "UNDONE" });
+    }
+    log.mockRestore();
+  }, 240_000);
+
+  /**
+   * Starts undo while `rival` has written but not committed. `rival` gets a
+   * function to call, inside its open transaction, once it has written: it
+   * returns when undo is really waiting for that transaction. Returns undo's
+   * answer, the steps undo had finished when it began to wait, and the rival's.
+   */
+  async function undoDuring<T>(id: string, owner: Shop, rival: (hold: (tx: Prisma.TransactionClient) => Promise<void>) => Promise<T>) {
+    const steps: string[] = [];
+    let stepsWhenWaiting: string[] | undefined;
+    let undoing: Promise<{ status: number; reasons: string[] }> | undefined;
+    const hold = async (tx: Prisma.TransactionClient) => {
+      const pid = await pidOf(tx);
+      undoing = store.undoImport(owner.id, id, new Date(), (step) => void steps.push(step)).then(
+        () => ({ status: 200, reasons: [] }),
+        (err: { status?: number; extra?: { reasons?: { code: string }[] } }) => ({ status: err.status ?? 0, reasons: (err.extra?.reasons ?? []).map((reason) => reason.code).sort() }),
+      );
+      await waitUntilBlockedBy(pid, "undo");
+      stepsWhenWaiting = [...steps];
+    };
+    const other = await rival(hold);
+    if (!undoing) throw new Error("the rival never wrote");
+    return { undone: await undoing, stepsWhenWaiting, other };
+  }
+
+  /** Undo's steps before it locks the customers: it has checked nothing yet. */
+  const BEFORE_CUSTOMER_LOCK = ["newer imports", "lock"];
+
+  it("undo started during an uncommitted new pledge: undo waits before its first check, then is refused; both sides are intact", async () => {
+    const owner = await shop("uncommitted_pledge");
     const id = await review([row()]);
     await commit(id);
     const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
 
-    const { undone, other } = await undoRacing(owner, id, () =>
-      prisma.pledge.create({
-        data: { customerId: customer.id, pledgeDate: new Date("2026-11-01"), loanAmount: "1000", interestRate: "24", compoundingDuration: "YEARLY", status: "ACTIVE" },
-        select: { id: true },
-      }),
-    );
-    expect([200, 409]).toContain(undone.status);
-    if (other.ok) {
-      // The pledge was written: it must still be there, and undo must have been refused.
-      expect(await prisma.pledge.count({ where: { id: other.value.id } })).toBe(1);
-      expect(undone.status).toBe(409);
-    } else {
-      // It waited for undo and then failed on the missing customer.
-      expect(other.err).toMatchObject({ code: "P2003" });
-      expect(undone.status).toBe(200);
-    }
+    // The real route, held after its pledge and item were inserted and before its cash entry.
+    const { undone, stepsWhenWaiting, other } = await undoDuring(id, owner, async (hold) => {
+      cash.before = hold;
+      try {
+        return await createPledge(customer.id);
+      } finally {
+        cash.before = null;
+      }
+    });
+    expect(stepsWhenWaiting).toEqual(BEFORE_CUSTOMER_LOCK);
+    expect(undone).toEqual({ status: 409, reasons: ["CUSTOMER_HAS_OTHER_PLEDGES", "HAS_CASH_ENTRIES"] });
+    expect(other.status).toBe(201);
+    expect(await prisma.pledge.count({ where: { id: String(other.body.id), customerId: customer.id } })).toBe(1);
+    expect(await prisma.cashEntry.count({ where: { userId: owner.id, pledgeId: String(other.body.id), kind: "PLEDGE_CREATED" } })).toBe(1);
+    expect(await holdings(owner)).toMatchObject({ customers: 1, pledges: 2, items: 2, audits: 1, cash: 1 });
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "COMMITTED", undoneAt: null });
   }, 120_000);
 
-  it("undo racing an edit of a created customer: the edit is never lost", async () => {
-    const owner = await shop("race_edit");
-    const id = await review([row()]);
+  // These routes write with one statement, so there is nothing to hold open: the same write, in a transaction that stays open.
+  it.each([
+    ["edit", { address: "New Colony" }],
+    ["pin", { isPinned: true }],
+    ["portal block", { isPortalBlocked: true }],
+  ])("undo started during an uncommitted customer %s: undo waits before its first check, then is refused; both sides are intact", async (name, data) => {
+    const owner = await shop(`uncommitted_${name.replace(/\W+/g, "_")}`);
+    const id = await review([row(), row({ No: "A-102", Name: "Lata Kushwaha" })]);
     await commit(id);
-    const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id } });
+    const have = await holdings(owner);
+    const customer = await prisma.customer.findFirstOrThrow({ where: { userId: owner.id, name: "Ramesh Barde" } });
 
-    const { undone, other } = await undoRacing(owner, id, async () =>
-      reply(await app.customer.PATCH(jsonRequest("PATCH", { address: "New Colony" }), { params: Promise.resolve({ customerId: customer.id }) })),
+    const { undone, stepsWhenWaiting } = await undoDuring(id, owner, (hold) =>
+      prisma.$transaction(
+        async (tx) => {
+          await tx.customer.update({ where: { id: customer.id }, data });
+          await hold(tx);
+        },
+        { timeout: 20_000 },
+      ),
     );
-    expect([200, 409]).toContain(undone.status);
-    expect(other.ok).toBe(true);
-    if (!other.ok) return;
-    if (other.value.status === 200) {
-      expect(await prisma.customer.findUnique({ where: { id: customer.id } })).toMatchObject({ address: "New Colony" });
-      expect(undone.status).toBe(409);
-    } else {
-      // It waited for undo, and the customer was gone: a clean 404.
-      expect(other.value.status).toBe(404);
-      expect(undone.status).toBe(200);
-    }
+    expect(stepsWhenWaiting).toEqual(BEFORE_CUSTOMER_LOCK);
+    expect(undone).toEqual({ status: 409, reasons: ["CUSTOMER_CHANGED"] });
+    expect(await prisma.customer.findUnique({ where: { id: customer.id } })).toMatchObject(data);
+    expect(await holdings(owner)).toEqual(have);
+    expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "COMMITTED", undoneAt: null });
   }, 120_000);
 
   // ─── Which import can be undone, and what may not run beside undo ─────────
