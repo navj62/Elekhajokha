@@ -675,6 +675,59 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await prisma.inventoryItem.count({ where: { ownerId: owner.id } })).toBe(1);
   }, 120_000);
 
+  it("undo keeps a created item type that an item writes in another case or spacing", async () => {
+    const owner = await shop("undo_labelkey");
+    const existing = await prisma.customer.create({ data: { userId: owner.id, name: "Gita Solanki", region: "Khargone", address: "Old Road" } });
+    const old = await prisma.pledge.create({
+      data: {
+        customerId: existing.id,
+        pledgeDate: new Date("2025-01-10"),
+        loanAmount: "9000",
+        interestRate: "24",
+        compoundingDuration: "YEARLY",
+        status: "ACTIVE",
+        items: { create: [{ itemType: "Ring", metalType: "GOLD", grossWeight: "5", netWeight: "4", purity: "91.6", netWeightOfMetal: "3.664" }] },
+      },
+    });
+    const id = await review([
+      row({ Item: "Nath Set" }),
+      row({ No: "A-102", Name: "Lata Kushwaha", Item: "Kamarbandh" }),
+      row({ No: "A-103", Name: "Mohan Verma", Item: "Bajuband" }),
+    ]);
+    const answered = await h.api.answers(id, {
+      itemTypes: {
+        "nath set": { action: "CREATE", label: "Nath Set" },
+        kamarbandh: { action: "CREATE", label: "Kamarbandh" },
+        bajuband: { action: "CREATE", label: "Bajuband" },
+      },
+    });
+    expect(answered.body.blockers).toMatchObject({ blocked: false });
+    await commit(id);
+    expect(await holdings(owner)).toMatchObject({ pledges: 4, types: 3 });
+
+    // A pledge the import did not create says "nath set"; an inventory item says "  KAMARBANDH ".
+    await prisma.pledgeItem.create({ data: { pledgeId: old.id, itemType: "nath set", metalType: "GOLD", grossWeight: "8", netWeight: "7", purity: "91.6", netWeightOfMetal: "6.412" } });
+    await prisma.inventoryItem.create({
+      data: {
+        ownerId: owner.id,
+        sourceType: "DIRECT_PURCHASE",
+        description: "Kamarbandh",
+        itemType: "  KAMARBANDH ",
+        metalType: "Silver",
+        grossWeight: "100",
+        acquiredCost: "5000",
+        sellerName: "Test Seller",
+      },
+    });
+
+    const undone = await h.api.undo(id);
+    expect(undone).toEqual({ status: 200, body: { status: "UNDONE", removed: { pledges: 3, customers: 3, itemTypes: 1, itemTypesKept: 2 } } });
+    expect((await prisma.pledgeItemType.findMany({ where: { userId: owner.id }, orderBy: { label: "asc" } })).map((type) => type.label)).toEqual([
+      "Kamarbandh",
+      "Nath Set",
+    ]);
+  }, 120_000);
+
   it("undo is refused after a payment, a release, an edit and a new pledge, and removes nothing", async () => {
     const owner = await shop("refuse");
     const id = await review([

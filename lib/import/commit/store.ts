@@ -244,9 +244,11 @@ async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels:
 /**
  * Makes sure every given staged customer has its real customer, and returns
  * staged row id → Customer.id. A customer that is linked, or that an earlier
- * chunk recorded, must still exist, belong to this shop and not be deleted; it
- * is read and held until the chunk ends (FOR KEY SHARE, the lock the new
- * pledges' foreign key takes anyway), never written.
+ * chunk recorded, must still exist, belong to this shop and not be soft-deleted
+ * (deletedAt); it is read and held until the chunk ends (FOR KEY SHARE, the lock
+ * the new pledges' foreign key takes anyway), never written. The lock holds the
+ * row against a DELETE only: an UPDATE that sets deletedAt is not blocked by it.
+ * Nothing in the app writes Customer.deletedAt today.
  */
 async function ensureCustomers(tx: Tx, userId: string, importId: string, rows: readonly StagedRow[], now: Date): Promise<Map<string, string>> {
   const ids = new Map<string, string>();
@@ -851,19 +853,20 @@ async function undoOnce(
       where: { id: { in: typeRecords.map((record) => record.entityId) }, userId, isDefault: false },
       select: { id: true, label: true },
     });
-    const used = await tx.pledgeItem.findMany({
-      where: { itemType: { in: types.map((type) => type.label) }, pledge: { customer: { userId } } },
-      select: { itemType: true },
-      distinct: ["itemType"],
-    });
-    // An inventory item that carries the label keeps the type as well (owner decision, Phase 6 follow-up).
-    const usedInInventory = await tx.inventoryItem.findMany({
-      where: { ownerId: userId, itemType: { in: types.map((type) => type.label) } },
-      select: { itemType: true },
-      distinct: ["itemType"],
-    });
-    const inUse = new Set([...used.map((item) => item.itemType), ...usedInInventory.map((item) => item.itemType)]);
-    const free = types.filter((type) => !inUse.has(type.label)).map((type) => type.id);
+    // Labels are compared with labelKey, as staging and the commit do: an item written "nath set" keeps "Nath Set".
+    // The shop's distinct labels are few, so they are read whole and compared here rather than in SQL.
+    const inUse = new Set<string>();
+    if (types.length > 0) {
+      const used = await tx.$queryRaw<{ itemType: string }[]>`
+        SELECT DISTINCT i."itemType" FROM "pledge_items" i
+        JOIN "pledges" p ON p."id" = i."pledgeId" JOIN "customers" c ON c."id" = p."customerId"
+        WHERE c."userId" = ${userId}`;
+      // An inventory item that carries the label keeps the type as well (owner decision, Phase 6 follow-up).
+      const usedInInventory = await tx.$queryRaw<{ itemType: string }[]>`
+        SELECT DISTINCT v."itemType" FROM "inventory_items" v WHERE v."ownerId" = ${userId}`;
+      for (const item of [...used, ...usedInInventory]) inUse.add(labelKey(item.itemType));
+    }
+    const free = types.filter((type) => !inUse.has(labelKey(type.label))).map((type) => type.id);
     const removedTypes = await tx.pledgeItemType.deleteMany({ where: { id: { in: free }, userId, isDefault: false } });
 
     // A FAILED import still holds its staged data.
