@@ -8,18 +8,21 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { FileUp } from "lucide-react";
+import { FileUp, Trash2 } from "lucide-react";
 import { showToast } from "@/components/ui/Toast";
 import { StatusBadge } from "@/components/ui/DataTable";
+import { btnSecondary } from "@/components/ui/DetailParts";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { cn } from "@/lib/utils";
 import { importApi, type ApiFailure, type ApiResult } from "@/lib/import/ui/api";
+import { DISCARD_TEXTS, canDiscard } from "@/lib/import/ui/discard";
 import { messageFor } from "@/lib/import/ui/messages";
 import { MutationGate } from "@/lib/import/ui/mutationGate";
 import { IMPORT_STATUS_LABELS } from "@/lib/import/ui/statusLabels";
 import { STEP_LABELS, allowedSteps, resolveStep, type Step } from "@/lib/import/ui/steps";
 import type { ImportRead, StageResponse, StageSummary } from "@/lib/import/ui/types";
 import CommitPanel from "./CommitPanel";
+import DiscardFlow from "./DiscardFlow";
 import MappingReview from "./MappingReview";
 import PreviewStep from "./PreviewStep";
 import QuestionsStep from "./QuestionsStep";
@@ -61,6 +64,7 @@ export default function ImportFlow({ importId }: { importId: string }) {
   const [read, setRead] = useState<ImportRead | null>(null);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [loadedTick, setLoadedTick] = useState(-1);
+  const [discardOpen, setDiscardOpen] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -161,8 +165,28 @@ export default function ImportFlow({ importId }: { importId: string }) {
         backHref="/import"
         backLabel="Back to imports"
         icon={<FileUp size={22} className="shrink-0 text-primary" aria-hidden />}
-        aside={<StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
+        aside={
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+            {canDiscard(read.status) && (
+              <button type="button" className={cn(btnSecondary, "px-4")} disabled={busy} onClick={() => setDiscardOpen(true)}>
+                <Trash2 size={15} aria-hidden /> {DISCARD_TEXTS.button}
+              </button>
+            )}
+          </div>
+        }
       />
+      {canDiscard(read.status) && (
+        <DiscardFlow
+          importId={importId}
+          fileName={read.fileName}
+          open={discardOpen}
+          onOpenChange={setDiscardOpen}
+          gate={gate}
+          onDiscarded={() => router.replace("/import")}
+          onMovedOn={reload}
+        />
+      )}
 
       {steps.length > 1 && step && (
         <nav aria-label="Import steps" className="flex gap-2 overflow-x-auto pb-1">

@@ -1,21 +1,24 @@
 "use client";
 
 // The shop's imports, newest first: continue an unfinished one, see a
-// finished one's summary, undo where the server says undo is allowed.
+// finished one's summary, undo where the server says undo is allowed, discard
+// one that has not been imported.
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Undo2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Trash2, Undo2 } from "lucide-react";
 import { Card, btnSecondary } from "@/components/ui/DetailParts";
 import { DataTable, StatusBadge, type DataTableColumn } from "@/components/ui/DataTable";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { cn } from "@/lib/utils";
 import { importApi, type ApiFailure } from "@/lib/import/ui/api";
 import { formatTimestamp } from "@/lib/import/ui/dates";
+import { DISCARD_TEXTS, canDiscard } from "@/lib/import/ui/discard";
 import { messageFor } from "@/lib/import/ui/messages";
-import { pageCount } from "@/lib/import/ui/rowState";
+import { clampPage, pageCount } from "@/lib/import/ui/rowState";
 import { IMPORT_STATUS_LABELS, listAction } from "@/lib/import/ui/statusLabels";
 import type { ImportList as ImportListData, ListEntry } from "@/lib/import/ui/types";
+import DiscardFlow from "./DiscardFlow";
 import UndoFlow from "./UndoFlow";
 import { ErrorNote } from "./parts";
 
@@ -34,6 +37,7 @@ export default function ImportList({ version, onChanged }: { version: number; on
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [undoing, setUndoing] = useState<ListEntry | null>(null);
+  const [discarding, setDiscarding] = useState<ListEntry | null>(null);
   const key = `${page}#${version}`;
 
   useEffect(() => {
@@ -44,6 +48,9 @@ export default function ImportList({ version, onChanged }: { version: number; on
       if (result.ok) {
         setData(result.data);
         setFailure(null);
+        // A discard can empty the last page: step back to the last page that has imports.
+        const clamped = clampPage(page, result.data.total, PAGE_SIZE);
+        if (clamped !== page) setPage(clamped);
       } else setFailure(result);
       setLoadedKey(`${page}#${version}`);
     })();
@@ -107,6 +114,11 @@ export default function ImportList({ version, onChanged }: { version: number; on
                     <Undo2 size={15} aria-hidden /> Undo
                   </button>
                 )}
+                {canDiscard(entry.status) && (
+                  <button type="button" className={cn(btnSecondary, "px-4")} onClick={() => setDiscarding(entry)}>
+                    <Trash2 size={15} aria-hidden /> {DISCARD_TEXTS.button}
+                  </button>
+                )}
               </>
             )}
             empty={<p className="rounded-2xl bg-card-alt p-4 text-[14px] text-muted-foreground">No imports yet. Upload a file above to start.</p>}
@@ -149,6 +161,19 @@ export default function ImportList({ version, onChanged }: { version: number; on
             if (!open) setUndoing(null);
           }}
           onUndone={onChanged}
+        />
+      )}
+
+      {discarding && (
+        <DiscardFlow
+          importId={discarding.id}
+          fileName={discarding.fileName}
+          open
+          onOpenChange={(open) => {
+            if (!open) setDiscarding(null);
+          }}
+          onDiscarded={onChanged}
+          onMovedOn={onChanged}
         />
       )}
     </Card>
