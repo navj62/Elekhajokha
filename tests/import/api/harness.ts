@@ -14,6 +14,7 @@ import * as rowAnswer from "../../../app/api/import/[importId]/rows/answer/route
 import * as rowExclude from "../../../app/api/import/[importId]/rows/exclude/route";
 import * as rowPlace from "../../../app/api/import/[importId]/rows/place/route";
 import * as rows from "../../../app/api/import/[importId]/rows/route";
+import * as samples from "../../../app/api/import/[importId]/samples/route";
 import * as undo from "../../../app/api/import/[importId]/undo/route";
 import * as upload from "../../../app/api/import/route";
 
@@ -87,6 +88,7 @@ export const api = {
   },
   list: async (query = "") => reply(await upload.GET(new Request(`http://test/api/import${query}`))),
   read: async (id: string, query = "") => reply(await one.GET(new Request(`http://test/api/import/${id}${query}`), ctx(id))),
+  samples: async (id: string) => reply(await samples.GET(new Request(`http://test/api/import/${id}/samples`), ctx(id))),
   discard: async (id: string) => reply(await one.DELETE(new Request("http://test/x", { method: "DELETE" }), ctx(id))),
   propose: async (id: string) => reply(await mapping.POST(new Request("http://test/x", { method: "POST" }), ctx(id))),
   confirm: async (id: string, layout: string, fields: Partial<Record<FieldKey, string | null>> = COLUMNS) =>
@@ -106,6 +108,7 @@ export const api = {
 export const ROUTES_WITH_ID: [string, (id: string) => Promise<Reply>][] = [
   ["GET read", (id) => api.read(id, "?kind=CUSTOMER")],
   ["GET read excluded rows", (id) => api.read(id, "?kind=EXCLUDED")],
+  ["GET samples", (id) => api.samples(id)],
   ["POST mapping (propose)", (id) => api.propose(id)],
   ["PUT mapping (confirm)", (id) => api.confirm(id, "ROW_PER_PLEDGE")],
   ["PATCH answers", (id) => api.answers(id, { invalidMobiles: true })],

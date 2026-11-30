@@ -16,6 +16,7 @@ export type FakeDb = {
   importSources: Row[];
   importRows: Row[];
   importRowChanges: Row[];
+  importedRecords: Row[];
   pledgeItemTypes: Row[];
   customers: Row[];
 };
@@ -29,6 +30,7 @@ function empty(): FakeDb {
     importSources: [],
     importRows: [],
     importRowChanges: [],
+    importedRecords: [],
     pledgeItemTypes: DEFAULT_TYPES.map((label, i) => ({ id: `type-${i}`, label, isDefault: true, userId: null })),
     customers: [],
   };
@@ -55,6 +57,7 @@ function compare(actual: unknown, condition: unknown): boolean {
   }
   const c = condition as Record<string, unknown>;
   if ("in" in c) return (c.in as unknown[]).includes(actual);
+  if ("notIn" in c) return !(c.notIn as unknown[]).includes(actual);
   if ("not" in c) return !compare(actual, c.not);
   if ("gte" in c) return actual != null && (actual as number | Date) >= (c.gte as number | Date);
   if ("gt" in c) return actual != null && (actual as number | Date) > (c.gt as number | Date);
@@ -180,6 +183,21 @@ const client = {
   importSource: table(() => db.importSources),
   importRow: table(() => db.importRows, () => ({ excluded: false, problemCount: 0 })),
   importRowChange: table(() => db.importRowChanges, () => ({ field: "", value: null })),
+  importedRecord: {
+    ...table(() => db.importedRecords, () => ({ createdAt: new Date() })),
+    // Only the shape the list's undo check uses: by importId, the earliest createdAt.
+    groupBy: async ({ by, where, _min }: { by: string[]; where?: Where; _min?: { createdAt?: boolean } }) => {
+      if (by.length !== 1 || by[0] !== "importId" || !_min?.createdAt) throw new Error("fakeDb: unsupported groupBy");
+      const groups = new Map<string, Date>();
+      for (const row of db.importedRecords.filter((entry) => matches(entry, where))) {
+        const at = row.createdAt as Date;
+        const id = row.importId as string;
+        const seen = groups.get(id);
+        if (seen === undefined || at < seen) groups.set(id, at);
+      }
+      return [...groups].map(([importId, createdAt]) => ({ importId, _min: { createdAt } }));
+    },
+  },
   pledgeItemType: table(() => db.pledgeItemTypes),
   customer: table(() => db.customers),
   $queryRaw: async () => [],

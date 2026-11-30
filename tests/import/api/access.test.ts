@@ -41,6 +41,16 @@ describe.each(ALL_ROUTES)("%s", (_name, call) => {
     expect(hooks.transactions).toBe(0);
   });
 
+  it("shop not on IMPORT_ENABLED_SHOP_IDS → 404 like flag off, and nothing is written", async () => {
+    vi.stubEnv("IMPORT_ENABLED_SHOP_IDS", "user_2abcdefghijKLMNOP");
+    addShop("clerk_a", "user_a");
+    session.clerkUserId = "clerk_a";
+    const reply = await call(SOME_ID);
+    expect(reply).toEqual({ status: 404, body: { error: "Not Found", code: "NOT_FOUND" } });
+    expect(hooks.transactions).toBe(0);
+    expect(db.imports).toEqual([]);
+  });
+
   it("no session → 401", async () => {
     expect((await call(SOME_ID)).status).toBe(401);
   });

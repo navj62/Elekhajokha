@@ -43,11 +43,14 @@ import {
   loadImport,
   listImports,
   loadRows,
+  loadSourceTable,
   loadState,
+  loadUndoInputs,
   reserveAiCall,
   saveProposal,
   saveStage,
 } from "./store";
+import { undoableImportIds } from "./undoable";
 import type { z } from "zod";
 
 // ─── Mapping proposal ────────────────────────────────────────────────────────
@@ -213,7 +216,8 @@ export async function changeRows(
  * value leaves here: `staged` is read only to pick the two number blocks.
  */
 export async function listShopImports(userId: string, query: z.infer<typeof ListQuerySchema>) {
-  const { total, rows } = await listImports(userId, query.page, query.pageSize);
+  const [{ total, rows }, undo] = await Promise.all([listImports(userId, query.page, query.pageSize), loadUndoInputs(userId)]);
+  const undoable = undoableImportIds(undo.imports, undo.firstRecordAt);
   return {
     page: query.page,
     pageSize: query.pageSize,
@@ -228,7 +232,48 @@ export async function listShopImports(userId: string, query: z.infer<typeof List
         lastActivityAt: row.lastActivityAt,
         counts: stage?.counts ?? null,
         blockers: stage?.blockers ?? null,
+        /** Undo may be offered (undo's own checks still run when it is pressed). */
+        undoable: undoable.has(row.id),
       };
+    }),
+  };
+}
+
+// ─── Samples ─────────────────────────────────────────────────────────────────
+
+export const SAMPLE_ROWS = 50;
+export const SAMPLES_PER_COLUMN = 3;
+
+/** A cell as text for the owner: numbers as written, dates as YYYY-MM-DD, booleans as words. */
+function sampleText(value: CellValue): string {
+  if (value === null) return "";
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number") return String(value);
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+  return "";
+}
+
+/**
+ * Up to 3 distinct non-empty values per column from the first 50 data rows, for
+ * the mapping screen. The owner's own file, shown only to that shop; nothing is
+ * stored or logged. Only while the import can still be mapped or reviewed.
+ */
+export async function readSamples(userId: string, importId: string) {
+  const found = await loadImport(userId, importId);
+  if (!found) throw notFound();
+  if (found.status !== "UPLOADED" && found.status !== "MAPPED" && found.status !== "IN_REVIEW") throw conflict("NOT_OPEN");
+  const table = await loadSourceTable(userId, importId);
+  if (!table) throw notFound();
+  const rows = table.rows.slice(0, SAMPLE_ROWS);
+  return {
+    columns: table.headers.map((header, at) => {
+      const values: string[] = [];
+      for (const row of rows) {
+        const text = sampleText(row.cells[at] ?? null);
+        if (text !== "" && !values.includes(text)) values.push(text);
+        if (values.length === SAMPLES_PER_COLUMN) break;
+      }
+      return { header, values };
     }),
   };
 }
@@ -254,6 +299,10 @@ export async function readImport(userId: string, importId: string, query: z.infe
     stage: staged?.stage ?? null,
     createdAt: found.createdAt,
     lastActivityAt: found.lastActivityAt,
+    // The stored failure message is a fixed text per failure code (commit/store.ts FAILURE_MESSAGE).
+    error: found.status === "FAILED" ? found.error : null,
+    commitCounts: (found.counts as Record<string, number> | null) ?? null,
+    committedAt: found.committedAt,
   };
   if (query.kind === undefined || staged?.stage == null) return body;
 

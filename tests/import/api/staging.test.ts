@@ -392,7 +392,8 @@ describe("list", () => {
     expect(page.body).toMatchObject({ page: 1, pageSize: 20, total: 2 });
     const entries = page.body.imports as Record<string, unknown>[];
     expect(entries.map((entry) => entry.id)).toEqual([second, first]);
-    expect(Object.keys(entries[0] ?? {}).sort()).toEqual(["blockers", "counts", "createdAt", "fileName", "id", "lastActivityAt", "status"]);
+    expect(Object.keys(entries[0] ?? {}).sort()).toEqual(["blockers", "counts", "createdAt", "fileName", "id", "lastActivityAt", "status", "undoable"]);
+    expect(entries.every((entry) => entry.undoable === false)).toBe(true);
     expect(entries[1]).toMatchObject({ status: "IN_REVIEW", counts: { errors: 1 }, blockers: { blocked: true, errors: 1 } });
     expect(JSON.stringify(page.body)).not.toMatch(/Zubeida|Lata|Marker|Khargone/);
 

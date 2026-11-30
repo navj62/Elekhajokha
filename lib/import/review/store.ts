@@ -105,6 +105,10 @@ const IMPORT_FIELDS = {
   staged: true,
   createdAt: true,
   lastActivityAt: true,
+  // Phase 5: the stored failure message, the commit's counts and its time, for the screens.
+  error: true,
+  counts: true,
+  committedAt: true,
 } as const;
 
 /** The import without its parsed sheet. Null when it is not this shop's, or was discarded. */
@@ -140,6 +144,30 @@ export async function loadState(userId: string, importId: string): Promise<Impor
     merges: source.merges as unknown as MergedRange[],
     changes: changes as StoredChange[],
   };
+}
+
+/** The parsed sheet only (no row changes), for the mapping screen's sample values. Null when not this shop's. */
+export async function loadSourceTable(userId: string, importId: string): Promise<Table | null> {
+  const source = await prisma.importSource.findFirst({ where: { importId, import: { userId } }, select: { table: true } });
+  return source ? (source.table as unknown as Table) : null;
+}
+
+/** The shop's live imports and the time each one wrote its first record: the inputs of `undoableImportIds`. */
+export async function loadUndoInputs(userId: string) {
+  const [imports, firsts] = await Promise.all([
+    prisma.import.findMany({
+      where: { userId, status: { notIn: ["UNDONE", "DISCARDED"] } },
+      select: { id: true, status: true },
+    }),
+    prisma.importedRecord.groupBy({
+      by: ["importId"],
+      where: { import: { userId } },
+      _min: { createdAt: true },
+    }),
+  ]);
+  const firstRecordAt = new Map<string, Date>();
+  for (const entry of firsts) if (entry._min.createdAt) firstRecordAt.set(entry.importId, entry._min.createdAt);
+  return { imports, firstRecordAt };
 }
 
 /** What staging needs from the shop's own data: its item types and its customers that are not deleted. */
