@@ -14,6 +14,7 @@ import { navFor, isNavActive } from "./navConfig";
 import BottomNav from "./BottomNav";
 import MoreSheet from "./MoreSheet";
 import { QuickActionsProvider, useQuickActions } from "./QuickActions";
+import { useEnabledNavFeatures } from "@/components/import/useEnabledNavFeatures";
 
 /* ------------------------------------------------------------------ */
 /*  The one application shell.                                         */
@@ -52,7 +53,8 @@ function AppShellFrame({ children }: { children: React.ReactNode }) {
   const { theme, toggleTheme } = useTheme();
   const { isLoaded, isSignedIn, user } = useUser();
 
-  const sidebarItems = navFor("sidebar");
+  const features = useEnabledNavFeatures();
+  const sidebarItems = navFor("sidebar", features);
 
   return (
     <div className="flex h-[100dvh] overflow-hidden font-sans" style={{ backgroundColor: "var(--background)" }}>

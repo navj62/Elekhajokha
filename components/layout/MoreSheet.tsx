@@ -9,6 +9,7 @@ import { Sheet } from "@/components/ui/Sheet";
 import { useLanguage } from "@/components/providers/LanguageProvider";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { navFor, isNavActive } from "./navConfig";
+import { useEnabledNavFeatures } from "@/components/import/useEnabledNavFeatures";
 
 /**
  * Secondary navigation for mobile — everything that does not fit in the
@@ -31,7 +32,8 @@ export default function MoreSheet({
   const { t, language, setLanguage } = useLanguage();
   const { theme, toggleTheme } = useTheme();
   const { signOut } = useClerk();
-  const items = navFor("more");
+  const features = useEnabledNavFeatures();
+  const items = navFor("more", features);
 
   const go = (href: string) => () => {
     onOpenChange(false); // close before navigating so it never persists across routes

@@ -9,6 +9,7 @@ import {
   Bell,
   ListChecks,
   Wallet,
+  FileUp,
 
   type LucideIcon,
 } from "lucide-react";
@@ -27,12 +28,16 @@ import {
 
 export type NavSurface = "sidebar" | "bottom" | "more";
 
+export type NavFeature = "import";
+
 export interface NavItem {
   /** Key passed to t(). See TODO(i18n) notes below. */
   key: string;
   href: string;
   icon: LucideIcon;
   surfaces: readonly NavSurface[];
+  /** Shown only when the server says the feature is on for this shop. */
+  feature?: NavFeature;
 }
 
 /**
@@ -61,6 +66,8 @@ export const NAV: readonly NavItem[] = [
   // echoes something presentable rather than a lowercase slug.
   { key: "Notifications",     href: "/notifications", icon: Bell,            surfaces: ["more"] },
   { key: "Tasks",             href: "/tasks",         icon: ListChecks,      surfaces: ["more"] },
+  // TODO(i18n): raw English label, same precedent as "Tasks".
+  { key: "Import",            href: "/import",        icon: FileUp,          surfaces: ["sidebar", "more"], feature: "import" },
 ] as const;
 
 /**
@@ -70,11 +77,12 @@ export const NAV: readonly NavItem[] = [
 const SURFACE_ORDER: Record<NavSurface, readonly string[]> = {
   sidebar: [],
   bottom: ["/dashboard", "/pledgeList", "/customers"],
-  more: ["/cash-book", "/inventory", "/reports", "/notifications", "/tasks", "/profile"],
+  more: ["/cash-book", "/inventory", "/reports", "/notifications", "/tasks", "/import", "/profile"],
 };
 
-export function navFor(surface: NavSurface): NavItem[] {
-  const items = NAV.filter((i) => i.surfaces.includes(surface));
+export function navFor(surface: NavSurface, features: readonly NavFeature[] = []): NavItem[] {
+  const items = NAV.filter((i) => i.surfaces.includes(surface)
+    && (!i.feature || features.includes(i.feature)));
   const order = SURFACE_ORDER[surface];
   if (!order.length) return items;
   return order

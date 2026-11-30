@@ -6,8 +6,6 @@
 // (network, 5xx) is not cached, so the next page asks again. Any answer other
 // than 200 { enabled: true } means "off".
 
-export type NavFeature = "import";
-
 export type FeatureFetcher = () => Promise<boolean>;
 
 export function createFeatureCache(fetcher: FeatureFetcher) {
