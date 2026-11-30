@@ -6,11 +6,19 @@
 
 import { notFound } from "next/navigation";
 import AppShell from "@/components/layout/AppShell";
+import Toast from "@/components/ui/Toast";
 import { isImportEnabledForSignedInShop } from "@/lib/import/pageAccess";
 
 export const dynamic = "force-dynamic";
 
 export default async function ImportLayout({ children }: { children: React.ReactNode }) {
   if (!(await isImportEnabledForSignedInShop())) notFound();
-  return <AppShell>{children}</AppShell>;
+  // One toast for both import pages; it stays mounted across the move between
+  // them, so "Import discarded." still shows after the flow screen goes back to the list.
+  return (
+    <AppShell>
+      {children}
+      <Toast />
+    </AppShell>
+  );
 }
