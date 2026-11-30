@@ -81,7 +81,10 @@ const headersOf = (found: LoadedImport): string[] => (found.staged as StoredStag
  * counted), then one AI call inside the daily limit, else manual mapping.
  * Never an error for the owner: every failure ends in "map it by hand".
  */
-export async function proposeMapping(userId: string, importId: string): Promise<MappingProposal> {
+/** How long a reserved AI attempt counts as still running (longer than any function may run). */
+export const AI_IN_FLIGHT_MS = 90_000;
+
+export async function proposeMapping(userId: string, importId: string, now = new Date()): Promise<MappingProposal> {
   const found = await loadImport(userId, importId);
   if (!found) throw notFound();
   // Asked again: the stored proposal, so one import can never use two AI calls.
@@ -94,6 +97,19 @@ export async function proposeMapping(userId: string, importId: string): Promise<
     if (!(await saveProposal(userId, importId, mapping, source))) throw conflict("CONFLICT");
     return { source, mapping, ...(reason === undefined ? {} : { reason }) };
   };
+
+  // This import's one AI attempt is reserved but no proposal is stored yet: an
+  // earlier request is still waiting for the model (a refresh, another tab).
+  // Answer "in progress" and store nothing, so the first request's result is
+  // not raced by an empty manual proposal. A reservation older than any request
+  // can live (functions stop at 60 s) belongs to a request that died: that
+  // attempt failed, and it is never made again.
+  if (found.aiCalledAt !== null) {
+    if (now.getTime() - found.aiCalledAt.getTime() < AI_IN_FLIGHT_MS) {
+      throw new ImportHttpError(409, "MAPPING_IN_PROGRESS", "Your columns are still being read. This can take up to a minute.");
+    }
+    return save(null, "MANUAL", "TIMEOUT");
+  }
 
   if (found.headerSignature !== null) {
     const cached = await findCachedMapping(userId, importId, found.headerSignature);

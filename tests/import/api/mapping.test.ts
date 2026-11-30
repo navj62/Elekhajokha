@@ -122,6 +122,52 @@ describe("mapping proposal", () => {
   });
 });
 
+describe("mapping proposal asked again while the AI is still answering (Phase 5)", () => {
+  it("a second call during the first one's AI call: 409 MAPPING_IN_PROGRESS, nothing stored, the first one's mapping wins", async () => {
+    const id = await upload();
+    let answer: (value: unknown) => void = () => {};
+    ai.mapColumns.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+
+    const first = api.propose(id);
+    await vi.waitFor(() => expect(ai.mapColumns).toHaveBeenCalledTimes(1));
+    const reservedAt = db.imports[0]?.aiCalledAt;
+
+    const second = await api.propose(id);
+    expect(second.status).toBe(409);
+    expect(second.body).toMatchObject({ code: "MAPPING_IN_PROGRESS" });
+    expect(db.imports[0]).toMatchObject({ mappingSource: null, aiCalledAt: reservedAt });
+
+    answer({ status: "ok", mapping: fullMapping("ROW_PER_PLEDGE"), mode: "json_schema" });
+    expect((await first).body).toMatchObject({ source: "AI" });
+    expect(ai.mapColumns).toHaveBeenCalledTimes(1);
+    expect(db.imports[0]).toMatchObject({ status: "MAPPED", mappingSource: "AI" });
+
+    // Once stored, asking again returns it.
+    expect((await api.propose(id)).body).toMatchObject({ source: "AI" });
+  });
+
+  it("a reservation younger than 90 s with no proposal is in progress", async () => {
+    const id = await upload();
+    const row = db.imports.find((r) => r.id === id);
+    if (!row) throw new Error("no import");
+    row.aiCalledAt = new Date(Date.now() - 80_000);
+    expect((await api.propose(id)).body).toMatchObject({ code: "MAPPING_IN_PROGRESS" });
+    expect(ai.mapColumns).not.toHaveBeenCalled();
+  });
+
+  it("a reservation older than 90 s with no proposal (the request died): manual TIMEOUT, never a second AI call", async () => {
+    const id = await upload();
+    const row = db.imports.find((r) => r.id === id);
+    if (!row) throw new Error("no import");
+    const reservedAt = new Date(Date.now() - 91_000);
+    row.aiCalledAt = reservedAt;
+
+    expect(await api.propose(id)).toEqual({ status: 200, body: { source: "MANUAL", mapping: null, reason: "TIMEOUT" } });
+    expect(ai.mapColumns).not.toHaveBeenCalled();
+    expect(row).toMatchObject({ status: "MAPPED", mappingSource: "MANUAL", aiCalledAt: reservedAt });
+  });
+});
+
 describe("mapping confirm", () => {
   it("a column that is not a header, or no name column, is a 400", async () => {
     const id = await upload();
