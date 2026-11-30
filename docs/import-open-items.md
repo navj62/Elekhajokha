@@ -24,8 +24,10 @@
 
 ## Phase 5
 
-- [ ] The screens.
-- [ ] Owner reviews all owner-facing messages (undo refusals, failures, questions).
+- [x] The screens (`/import`, `/import/[id]`; see `docs/import-notes.md`, Phase 5).
+- [ ] Owner reviews all owner-facing messages: `docs/import-ui-texts.md`.
+- [ ] Owner runs `docs/import-manual-test.md` on desktop and phone width, light and dark.
+- [ ] Decide: Hindi wording for the import screens, and whether the list gets a Discard button (the route exists; not in the Phase 5 brief).
 
 ## Phase 7
 
@@ -45,5 +47,6 @@
 - [ ] Owner reviews the PR and squash-merges.
 - [ ] Back up production (a Neon branch) before applying the import migrations to production.
 - [ ] `IMPORT_FEATURE_ENABLED` and `AI_*` set in Production, with the flag off.
+- [ ] `IMPORT_ENABLED_SHOP_IDS` set in Production: first the owner's test shop's Clerk id, later more ids or `*`.
 - [ ] Enable for the owner's test shop, then for real shops.
 - [ ] Delete the import-dev branch.
