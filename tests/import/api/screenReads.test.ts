@@ -85,6 +85,20 @@ describe("GET read: error, commitCounts, committedAt", () => {
     expect((await api.read(id)).body.error).toBeNull();
   });
 
+  it("undoable on the read route follows the list's rule", async () => {
+    const id = await staged([line()]);
+    expect((await api.read(id)).body.undoable).toBe(false);
+    importRow(id).status = "COMMITTED";
+    db.importedRecords.push({ id: "rec-a", importId: id, createdAt: new Date("2026-11-01T10:00:00Z") });
+    expect((await api.read(id)).body.undoable).toBe(true);
+
+    const newer = await staged([line({ Name: "Lata Kushwaha" })]);
+    importRow(newer).status = "COMMITTED";
+    db.importedRecords.push({ id: "rec-b", importId: newer, createdAt: new Date("2026-11-02T10:00:00Z") });
+    expect((await api.read(id)).body.undoable).toBe(false);
+    expect((await api.read(newer)).body.undoable).toBe(true);
+  });
+
   it("a committed import returns its counts and time", async () => {
     const id = await staged([line()]);
     const counts = { customersCreated: 1, customersLinked: 0, pledges: 1, items: 1, itemTypesCreated: 0, rowsExcluded: 0 };

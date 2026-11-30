@@ -303,6 +303,11 @@ export async function readImport(userId: string, importId: string, query: z.infe
     error: found.status === "FAILED" ? found.error : null,
     commitCounts: (found.counts as Record<string, number> | null) ?? null,
     committedAt: found.committedAt,
+    /** Undo may be offered: the list's rule, computed only for an import that wrote or tried to write. */
+    undoable:
+      found.status === "COMMITTED" || found.status === "FAILED"
+        ? await loadUndoInputs(userId).then((inputs) => undoableImportIds(inputs.imports, inputs.firstRecordAt).has(found.id))
+        : false,
   };
   if (query.kind === undefined || staged?.stage == null) return body;
 

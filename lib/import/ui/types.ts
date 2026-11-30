@@ -96,6 +96,8 @@ export type ImportRead = {
   error: string | null;
   commitCounts: CommitCounts | null;
   committedAt: string | null;
+  /** COMMITTED / FAILED only: undo may be offered (the server re-checks everything when it is pressed). */
+  undoable: boolean;
   rows?: RowsPage;
 };
 
