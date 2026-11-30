@@ -43,7 +43,7 @@ export default function UndoFlow({
   counts?: CommitCounts | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Called after a successful undo (and when the sheet closes after one). */
+  /** Called when the sheet closes after a successful undo. */
   onUndone: () => void;
   /** The import page's gate, so undo never overlaps another change of the same import. */
   gate?: MutationGate;
@@ -59,8 +59,8 @@ export default function UndoFlow({
     setRunning(false);
     if (result === "busy") return;
     if (result.ok) {
+      // The owner reads what was removed first; the page refreshes when the sheet closes.
       setOutcome({ kind: "done", removed: result.data.removed });
-      onUndone();
       return;
     }
     if (result.code === "UNDO_BLOCKED") {
@@ -72,8 +72,12 @@ export default function UndoFlow({
 
   function close(next: boolean) {
     if (running) return;
+    const wasDone = outcome?.kind === "done";
     onOpenChange(next);
-    if (!next) setOutcome(null);
+    if (!next) {
+      setOutcome(null);
+      if (wasDone) onUndone();
+    }
   }
 
   const done = outcome?.kind === "done";

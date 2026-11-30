@@ -1,0 +1,209 @@
+"use client";
+
+// One import, from choosing columns to the summary. The import's status picks
+// the step (`?step=` is honoured only where the status allows it). Every change
+// goes through this page's MutationGate: one at a time, controls disabled and
+// "Updating…" shown while the server re-stages. A 409 CONFLICT reloads the
+// import; it is announced only when it came from somewhere else.
+
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { FileUp } from "lucide-react";
+import { showToast } from "@/components/ui/Toast";
+import { StatusBadge } from "@/components/ui/DataTable";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { cn } from "@/lib/utils";
+import { importApi, type ApiFailure, type ApiResult } from "@/lib/import/ui/api";
+import { messageFor } from "@/lib/import/ui/messages";
+import { MutationGate } from "@/lib/import/ui/mutationGate";
+import { IMPORT_STATUS_LABELS } from "@/lib/import/ui/statusLabels";
+import { STEP_LABELS, allowedSteps, resolveStep, type Step } from "@/lib/import/ui/steps";
+import type { ImportRead, StageResponse, StageSummary } from "@/lib/import/ui/types";
+import CommitPanel from "./CommitPanel";
+import MappingReview from "./MappingReview";
+import PreviewStep from "./PreviewStep";
+import QuestionsStep from "./QuestionsStep";
+import SummaryStep from "./SummaryStep";
+import { ErrorNote, HeaderBand, PageShell, Updating } from "./parts";
+
+/** What every step gets from the page. */
+export type FlowContext = {
+  importId: string;
+  read: ImportRead;
+  gate: MutationGate;
+  busy: boolean;
+  /** Runs a change that re-stages the import; applies the new summary. Null when another change is running. */
+  stageChange: (request: () => Promise<ApiResult<StageResponse>>) => Promise<ApiResult<StageResponse> | null>;
+  /** Reads the import again (status, answers, counts). */
+  reload: () => void;
+  goTo: (step: Step) => void;
+};
+
+const summaryOf = (reply: StageResponse): StageSummary => ({
+  layout: reply.layout,
+  openQuestions: reply.openQuestions,
+  notices: reply.notices,
+  counts: reply.counts,
+  blockers: reply.blockers,
+  newItemTypes: reply.newItemTypes,
+  excludedRows: reply.excludedRows,
+});
+
+export default function ImportFlow({ importId }: { importId: string }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const [gate] = useState(() => new MutationGate());
+  const subscribe = useCallback((notify: () => void) => gate.subscribe(notify), [gate]);
+  const busy = useSyncExternalStore(subscribe, () => gate.busy, () => false);
+
+  const [tick, setTick] = useState(0);
+  const [read, setRead] = useState<ImportRead | null>(null);
+  const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const [loadedTick, setLoadedTick] = useState(-1);
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      const result = await importApi.read(importId);
+      if (!live) return;
+      if (result.ok) {
+        setRead(result.data);
+        setFailure(null);
+      } else setFailure(result);
+      setLoadedTick(tick);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [importId, tick]);
+
+  const reload = useCallback(() => setTick((n) => n + 1), []);
+
+  const stageChange = useCallback<FlowContext["stageChange"]>(
+    async (request) => {
+      const result = await gate.run(request);
+      if (result === "busy") return null;
+      if (result.ok) {
+        const reply = result.data;
+        setRead((previous) => (previous ? { ...previous, status: reply.status, revision: reply.revision, stage: summaryOf(reply) } : previous));
+        // Answers and counts stored with the change: read them back (no re-stage on the server).
+        setTick((n) => n + 1);
+        return result;
+      }
+      if (result.code === "CONFLICT") {
+        if (gate.conflictSource() === "OTHER") showToast(messageFor(result));
+        setTick((n) => n + 1);
+      } else if (result.code === "NOT_IN_REVIEW" || result.code === "NOT_OPEN") {
+        setTick((n) => n + 1);
+      }
+      return result;
+    },
+    [gate],
+  );
+
+  const requested = searchParams.get("step");
+  const step = read ? resolveStep(read.status, read.stage, requested) : null;
+
+  const goTo = useCallback(
+    (next: Step) => {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("step", next);
+      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+      window.scrollTo({ top: 0 });
+    },
+    [pathname, router, searchParams],
+  );
+
+  // Coming back to a tab in the middle of a commit: read the import again.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setTick((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
+  if (!read) {
+    if (failure && loadedTick >= 0) {
+      return (
+        <PageShell>
+          <HeaderBand title="Import" backHref="/import" backLabel="Back to imports" />
+          <ErrorNote
+            action={
+              <button type="button" className="min-h-11 font-semibold underline" onClick={reload}>
+                Try again
+              </button>
+            }
+          >
+            {messageFor(failure)}
+          </ErrorNote>
+        </PageShell>
+      );
+    }
+    return (
+      <PageShell>
+        <Skeleton className="h-24 w-full rounded-[24px]" />
+        <Skeleton className="h-64 w-full rounded-[24px]" />
+      </PageShell>
+    );
+  }
+
+  const status = IMPORT_STATUS_LABELS[read.status];
+  const ctx: FlowContext = { importId, read, gate, busy, stageChange, reload, goTo };
+  const steps = allowedSteps(read.status);
+
+  return (
+    <PageShell>
+      <HeaderBand
+        title={read.fileName}
+        subtitle={read.sheetName && read.sheetName !== "CSV" ? `Sheet: ${read.sheetName}` : undefined}
+        backHref="/import"
+        backLabel="Back to imports"
+        icon={<FileUp size={22} className="shrink-0 text-primary" aria-hidden />}
+        aside={<StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
+      />
+
+      {steps.length > 1 && step && (
+        <nav aria-label="Import steps" className="flex gap-2 overflow-x-auto pb-1">
+          {steps.map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              aria-current={entry === step ? "step" : undefined}
+              onClick={() => goTo(entry)}
+              disabled={busy}
+              className={cn(
+                "min-h-11 shrink-0 rounded-full border px-4 text-[13px] font-bold transition-colors disabled:opacity-50",
+                entry === step ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground hover:bg-accent",
+              )}
+            >
+              {STEP_LABELS[entry]}
+              {entry === "questions" && read.stage && read.stage.openQuestions.length > 0 ? ` (${read.stage.openQuestions.length})` : ""}
+            </button>
+          ))}
+        </nav>
+      )}
+
+      <Updating busy={busy} />
+      {failure && (
+        <ErrorNote
+          action={
+            <button type="button" className="min-h-11 font-semibold underline" onClick={reload}>
+              Try again
+            </button>
+          }
+        >
+          {messageFor(failure)}
+        </ErrorNote>
+      )}
+
+      {step === "mapping" && <MappingReview ctx={ctx} />}
+      {step === "questions" && <QuestionsStep ctx={ctx} />}
+      {step === "preview" && <PreviewStep ctx={ctx} />}
+      {step === "commit" && <CommitPanel ctx={ctx} />}
+      {step === "summary" && <SummaryStep ctx={ctx} />}
+      {step === null && <ErrorNote>This import was discarded.</ErrorNote>}
+    </PageShell>
+  );
+}
