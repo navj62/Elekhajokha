@@ -224,6 +224,10 @@ Decisions made while building:
 - Nav: the enabled answer is cached per Clerk user id for the life of the page; a failed check is not cached and shows no entry.
 - The client keeps its own copy of the 4 MB cap (`lib/import/ui/upload.ts`), pinned to `IMPORT_LIMITS.maxBytes` by a test. The picker's `accept` lists both extensions and MIME types, plus `application/vnd.ms-excel` (how Windows labels CSV); an `.xls` picked that way is refused by the name check.
 
+**Phase 5 follow-up (owner decisions 2026-12-01: English-only until after the demo; the list gets Discard)**
+- **Discard** (`components/import/DiscardFlow.tsx`, `lib/import/ui/discard.ts`): on the list and in the flow header beside the status (owner's choice of placement), only for UPLOADED / MAPPED / IN_REVIEW, pinned to the server's `OPEN_STATUSES` by a test. The confirmation text is the owner's. After a discard the toast "Import discarded." shows (owner's choice); the list refreshes and clamps its page, the flow screen goes back to `/import`. On the flow screen the discard runs through the page's `MutationGate`. A 409 / 404 refusal shows its message with **Close**, and closing re-reads (the import moved on); a network error or 5xx keeps the confirm button for a retry. The route's refusals carry generic bodies, so the owner reads the local texts for `NOT_OPEN` / `NOT_FOUND`.
+- **Bug fixed: toasts never showed on the import pages.** The screens called `showToast` (CONFLICT from another tab, row gone, item placed or excluded, import finished), but nothing mounted `<Toast />` there, so every one was dropped. The import layout now mounts it once; it stays mounted across `/import` ↔ `/import/[id]`.
+
 **Not verified by Claude:** the screens were not clicked through in a browser (signing in through Clerk is not possible in the session). Typecheck, tests, strict lint and the build pass; the click-through is `docs/import-manual-test.md`.
 
 ## 2,000-row timings measured 2026-11-28/29 (over the 15 s test limit; not a verdict)
@@ -236,6 +240,8 @@ Measured from the developer laptop while the import-dev database was slow, so th
 | Same test, last commit without the change | 109 s (edit) | run on its own, 2026-11-28 |
 | Slowest commit chunk (`commit.db.test.ts`, "2,000 pledges") | 18.5 s | full DB-test run while `npm run build` was also running, 2026-11-28 |
 | Same test | no figure: the test hit its 600 s timeout (926 s wall-clock) and ended with a Neon "network error or non-101 status code" | run on its own, 2026-11-29 |
+| Re-stage after a change (`import.db.test.ts`, "2,000 rows") | 19.4 s (edit request), of which 18.2 s loading the sheet, changes and shop context; staging 110 ms CPU; save transaction 2.1 s | run on its own, 2026-12-01; the other 3 tests of the file pass |
+| Slowest commit chunk (`commit.db.test.ts`, "2,000 pledges") | 15.02 s (10 chunks, 9.3–15.0 s; whole commit 139 s); undo of 2,000 pledges 4.4 s | run on its own, 2026-12-01; every count and undo check of the test passed before the timing check; the other 35 tests of the file pass |
 
 The undo change does not touch re-staging or chunks; the run without it was slower still. Re-measure from a Vercel preview, next to the database (see `docs/import-open-items.md`, Phase 7).
 

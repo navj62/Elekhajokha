@@ -8,7 +8,7 @@ All wording on the import screens, in one place for review. **Source** says wher
 
 Plurals are written `customer(s)`; the code picks the right form. `N`, `<name>` and similar are filled in.
 
-All text is English today. Hindi is open (see "Open questions" in the Phase 5 summary).
+All text is English. Owner decision: the import screens stay English-only for now; Hindi wording comes after the demo (`docs/import-open-items.md`, "After the demo").
 
 ---
 
@@ -52,6 +52,7 @@ All text is English today. Hindi is open (see "Open questions" in the Phase 5 su
 | Choose columns · In review · Importing · Stopped · Imported · Undone | Status badge | UI `statusLabels.ts` |
 | Continue · Continue import · Resume or undo · View summary | Next-step button | UI `statusLabels.ts` |
 | Undo | Button, only where the server allows undo | UI |
+| Discard | Button, only for Choose columns and In review (see "Discard" below) | UI `lib/import/ui/discard.ts` |
 | No imports yet. Upload a file above to start. | Empty list | UI |
 | Page `N` of `M` · Previous page · Next page | Paging | UI |
 | Try again | After a failed load | UI |
@@ -251,6 +252,21 @@ Linked customer notice: "Linked to an existing customer; this file's customer de
 | Another import of your shop is not finished. Finish or undo that import first. | Undo refused | Server |
 | Other changes were being saved at the same time. Nothing was removed. Try the undo again. | Undo refused (UNDO_BUSY) | Server |
 | This import cannot be undone in its current state. | Undo refused (NOT_UNDOABLE) | UI `messages.ts` |
+
+## 8. Discard (`components/import/DiscardFlow.tsx`, `lib/import/ui/discard.ts`)
+
+Offered on the imports list and in the header of the flow screen, only while the import is Choose columns or In review (the statuses `DELETE /api/import/[id]` accepts).
+
+| Text | Where | Source |
+|---|---|---|
+| Discard | Button (list row, flow header) | UI `discard.ts` |
+| Discard this import? | Confirmation title (the file name is shown under it) | UI `discard.ts` (owner's wording) |
+| Its uploaded data and your answers are deleted. Nothing has been added to your customers or loans. | Confirmation text | UI `discard.ts` (owner's wording) |
+| Keep the import · Discard import / Discarding… | Confirmation buttons | UI `discard.ts` |
+| Import discarded. | Toast after a discard (the list refreshes; from the flow screen the page goes back to the list) | UI `discard.ts` |
+| This import can no longer be changed. | Discard refused: it started importing meanwhile (NOT_OPEN; the server's body is generic) | UI `messages.ts` |
+| This import was not found. It may have been discarded. | Discard refused: already discarded elsewhere (NOT_FOUND) | UI `messages.ts` |
+| Close | After a refusal; closing re-reads the list or the import | UI |
 
 ## Messages for codes the server sends without its own text (`lib/import/ui/messages.ts`)
 

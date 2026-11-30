@@ -11,6 +11,8 @@
 
 - [ ] `SOLD` pledges shown as still owed: customer portal (`app/view/[token]/page.tsx`) and the customer page "Outstanding".
 - [ ] Item-types API (`app/api/item-types/route.ts`) only trims labels, and the unique index is exact, so a label differing only in inner spaces can be created as a duplicate; collapse inner spaces before the check.
+- [ ] ThemedSelect cannot be opened from the keyboard (`components/ui/ThemedSelect.tsx`; details in `docs/import-notes.md`, Phase 5 "Found, not fixed").
+- [ ] ThemedDatePicker highlights the wrong 'today' between 00:00 and 05:30 IST (`components/ui/ThemedDatePicker.tsx:154`; display only, the value it sends is correct).
 
 ## Preview setup for this branch
 
@@ -27,7 +29,11 @@
 - [x] The screens (`/import`, `/import/[id]`; see `docs/import-notes.md`, Phase 5).
 - [ ] Owner reviews all owner-facing messages: `docs/import-ui-texts.md`.
 - [ ] Owner runs `docs/import-manual-test.md` on desktop and phone width, light and dark.
-- [ ] Decide: Hindi wording for the import screens, and whether the list gets a Discard button (the route exists; not in the Phase 5 brief).
+- [x] Decided: the import screens stay English-only for now (Hindi after the demo), and the list gets a Discard action (built: the imports list and the flow screen header).
+
+## After the demo
+
+- [ ] Hindi wording for the import screens.
 
 ## Phase 7
 

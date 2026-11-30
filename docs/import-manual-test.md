@@ -32,7 +32,7 @@ Expected numbers are the owner-confirmed ones in `docs/import-samples.md` ("Stag
 - [ ] Choose a file larger than 4 MB: "The file is larger than 4 MB." and nothing is sent.
 - [ ] On a phone the picker offers spreadsheets (both the extension and the type are given to the picker).
 - [ ] **Several sheets:** make a copy of `samples/2_jeweller_contacts_masked.xlsx`, open it in Excel/Numbers and add a second sheet. Upload it: a sheet "Which sheet?" lists both sheets. Choose `Contacts`: the import opens on **Columns**. DevTools Network: two POSTs to `/api/import`, the second one with the same file and the sheet name. In **Your imports** only one import is listed (the sheet list is not stored).
-- [ ] Discard that test import later or leave it; it counts as one of today's 10 uploads.
+- [ ] Discard that test import later (step 7b) or leave it; it counts as one of today's 10 uploads either way.
 
 ## 3. Columns (mapping review)
 
@@ -108,6 +108,16 @@ Sample 1 after the answers above: 18 row problems remain (9 weights missing or `
 - [ ] **Undo** on the newest one: "Undo this import?" lists what will be removed. **Keep the import** closes without changes. **Undo import** → "Import undone" with the removed counts → **Close**: the import shows **Undone**, its customers are gone, and the older import now offers **Undo**.
 - [ ] **Refused undo:** on the remaining import, open an imported pledge and record a part payment. Then **Undo**: refused with "This import can no longer be undone." and the reasons listed (a payment, and its cash book entry). Nothing is removed. (This import then stays on import-dev; that is fine there.)
 
+## 7b. Discard
+
+- [ ] In **Your imports**, **Discard** shows only on imports that say **Choose columns** or **In review**; never on Importing, Stopped, Imported or Undone.
+- [ ] **From the list:** upload any sample, go back to `/import`, press **Discard** on it. A sheet "Discard this import?" shows the file name and "Its uploaded data and your answers are deleted. Nothing has been added to your customers or loans." **Keep the import** closes it with no change. Press **Discard** again → **Discard import**: the sheet closes, the toast "Import discarded." shows and the import is gone from the list. Your customers and loans are unchanged.
+- [ ] **From the flow screen:** upload a sample, answer one question, then press **Discard** in the header (next to the status) → **Discard import**: the page goes back to **Your imports**, the toast "Import discarded." shows and the import is not listed. Opening its old URL says "This import was not found. It may have been discarded."
+- [ ] **Double tap:** on **Discard import**, tap twice quickly: DevTools Network shows one DELETE.
+- [ ] **Refused:** open the same In review import in two tabs. In tab A press **Import** and let it finish. In tab B press **Discard** → **Discard import**: the sheet says "This import can no longer be changed." with **Close**; closing it reads the import again (now Imported, no **Discard**).
+- [ ] **Last page:** with more than 20 imports, discard the only import on the last page: the list steps back to the previous page instead of showing an empty page.
+- [ ] Phone width: in the flow header, **Discard** sits beside the status badge under the file name and is easy to tap; the sheet's buttons are not hidden behind the bottom navigation.
+
 ## 8. Accounts
 
 - [ ] **Sign out and in as another user** that is listed in `IMPORT_ENABLED_SHOP_IDS`: the **Import** entry shows for them (checked again for the new user), **Your imports** lists none of the first user's imports, and opening the first user's import URL says "This import was not found…".
@@ -122,4 +132,4 @@ Sample 1 after the answers above: 18 row problems remain (9 weights missing or `
 ## 10. When you are done
 
 - [ ] Note anything odd in `docs/import-notes.md`.
-- [ ] Optionally discard leftover test imports (not yet possible from the screens; they are removed by the 7-day cleanup in Phase 7).
+- [ ] Discard leftover test imports that were not imported (**Discard** in **Your imports**). Imported ones stay on import-dev unless undone.
