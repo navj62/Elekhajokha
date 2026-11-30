@@ -8,6 +8,9 @@
 //   1. flag off        → 404, before auth or any DB read, so a disabled
 //                        feature looks like a route that does not exist
 //   2. no session      → 401
+//   2b. shop not on IMPORT_ENABLED_SHOP_IDS → 404, before any DB read, the
+//                        same answer as flag off: the feature does not exist
+//                        for that shop
 //   3. no DB user      → 403
 //   4. suspended       → 403
 //   5. no subscription → 402
@@ -16,6 +19,7 @@
 // Error bodies are generic and carry a stable code only: no personal data,
 // no error messages, no stack traces.
 
+import "server-only";
 import { NextResponse } from "next/server";
 import { isImportFeatureEnabled } from "@/lib/import/featureFlag";
 import { resolveImportUser } from "@/lib/import/auth";
@@ -35,6 +39,7 @@ export async function requireImportAccess(): Promise<ImportGuardResult> {
   try {
     const resolved = await resolveImportUser();
     if (resolved.kind === "unauthenticated") return deny(401, "Unauthorized", "UNAUTHORIZED");
+    if (resolved.kind === "not_enabled") return deny(404, "Not Found", "NOT_FOUND");
     if (resolved.kind === "no_user") return deny(403, "Forbidden", "NO_ACCOUNT");
 
     const access = evaluateImportAccess(resolved.user, new Date());

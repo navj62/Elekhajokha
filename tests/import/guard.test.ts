@@ -60,6 +60,7 @@ describe("requireImportAccess", () => {
     state.dbCalls = 0;
     state.dbThrows = false;
     vi.stubEnv("IMPORT_FEATURE_ENABLED", "true");
+    vi.stubEnv("IMPORT_ENABLED_SHOP_IDS", "*");
   });
 
   afterEach(() => {
@@ -75,6 +76,30 @@ describe("requireImportAccess", () => {
     expect(await denied(404)).toEqual({ error: "Not Found", code: "NOT_FOUND" });
     expect(state.authCalls).toBe(0);
     expect(state.dbCalls).toBe(0);
+  });
+
+  it("shop not on IMPORT_ENABLED_SHOP_IDS → 404 like flag off, without a database read", async () => {
+    vi.stubEnv("IMPORT_ENABLED_SHOP_IDS", "user_2abcdefghijKLMNOP");
+    state.clerkUserId = "user_2zzzzzzzzzzZZZZZZ";
+    state.users = [shop("user_2zzzzzzzzzzZZZZZZ", "db_a")];
+
+    expect(await denied(404)).toEqual({ error: "Not Found", code: "NOT_FOUND" });
+    expect(state.dbCalls).toBe(0);
+  });
+
+  it("empty IMPORT_ENABLED_SHOP_IDS → 404 for every shop", async () => {
+    vi.stubEnv("IMPORT_ENABLED_SHOP_IDS", "");
+    state.clerkUserId = "clerk_a";
+    state.users = [shop("clerk_a", "user_a")];
+    expect(await denied(404)).toEqual({ error: "Not Found", code: "NOT_FOUND" });
+    expect(state.dbCalls).toBe(0);
+  });
+
+  it("listed shop → ok", async () => {
+    vi.stubEnv("IMPORT_ENABLED_SHOP_IDS", " user_2abcdefghijKLMNOP , ");
+    state.clerkUserId = "user_2abcdefghijKLMNOP";
+    state.users = [shop("user_2abcdefghijKLMNOP", "db_a")];
+    expect(await requireImportAccess()).toEqual({ ok: true, userId: "db_a" });
   });
 
   it("no session → 401, without a database read", async () => {

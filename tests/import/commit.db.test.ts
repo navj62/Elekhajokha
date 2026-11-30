@@ -149,6 +149,8 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     if (!host.startsWith(IMPORT_DEV_ENDPOINT)) throw new Error("import DB tests run only on the import-dev branch");
 
     vi.stubEnv("IMPORT_FEATURE_ENABLED", "true");
+
+    vi.stubEnv("IMPORT_ENABLED_SHOP_IDS", "*");
     vi.stubEnv("AI_BASE_URL", "");
     vi.stubEnv("AI_API_KEY", "");
     vi.stubEnv("AI_MODEL", "");

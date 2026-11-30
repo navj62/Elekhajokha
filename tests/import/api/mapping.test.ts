@@ -27,6 +27,7 @@ beforeEach(() => {
   ai.mapColumns.mockReset();
   ai.mapColumns.mockResolvedValue({ status: "ok", mapping: fullMapping("ROW_PER_PLEDGE"), mode: "json_schema" });
   vi.stubEnv("IMPORT_FEATURE_ENABLED", "true");
+  vi.stubEnv("IMPORT_ENABLED_SHOP_IDS", "*");
 });
 
 afterEach(() => {

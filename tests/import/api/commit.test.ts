@@ -20,6 +20,7 @@ beforeEach(() => {
   addShop("clerk_a", "user_a");
   session.clerkUserId = "clerk_a";
   vi.stubEnv("IMPORT_FEATURE_ENABLED", "true");
+  vi.stubEnv("IMPORT_ENABLED_SHOP_IDS", "*");
   vi.stubEnv("AI_BASE_URL", "");
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
