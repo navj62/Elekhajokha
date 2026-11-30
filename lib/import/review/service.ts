@@ -5,6 +5,7 @@
 // fresh staging run whose result replaces what was stored (store.saveStage).
 // The caller passes the internal User.id from requireImportAccess().
 
+import "server-only";
 import { FIELD_KEYS, type FieldKey } from "../ai/fields";
 import { normalizeHeader } from "../ai/headerSignature";
 import { type ManualReason, mapColumns } from "../ai/mapColumns";

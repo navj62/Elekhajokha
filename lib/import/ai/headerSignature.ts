@@ -3,6 +3,7 @@
 // Stable fingerprint of a sheet's header row, for the per-shop mapping cache
 // (stored on Import.headerSignature). Pure: nothing is persisted here.
 
+import "server-only";
 import { createHash } from "node:crypto";
 
 const PLACEHOLDER = /^column \d+$/;

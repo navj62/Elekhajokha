@@ -19,6 +19,14 @@ import { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./durat
 import { type ItemDraft, buildItem } from "./items";
 import { type Draft, type Run, ask, cell, column, edited, fileCell, has, hasFor, header, httpsOrDrop, newDraft, take } from "./run";
 import { STATUS_OPTIONS, deriveStatus, readCompounding, readStatusWord, statusKey } from "./status";
+import {
+  COMPOUNDING_OPTIONS,
+  DATE_ORDER_OPTIONS,
+  DURATION_OPTIONS,
+  GROUP_ITEMS_OPTIONS,
+  RATE_UNIT_OPTIONS,
+  durationPeriodsOption,
+} from "./options";
 import type { StageLayout } from "./types";
 
 export type PledgeDraft = Draft & {
@@ -44,7 +52,6 @@ export type PledgeSetup = {
   duration: { mode: DurationMode; periodDays: number | null };
 };
 
-const DATE_ORDER_OPTIONS = ["Day first (31/12/2025)", "Month first (12/31/2025)"];
 
 function numberText(value: unknown): string | null {
   const result = normalizeNumber(value, { rowRef: "", field: "" });
@@ -183,7 +190,7 @@ function readRate(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: TableR
       kind: "RATE_UNIT",
       field: "pledge.interestRate",
       message: "The interest rates in the file are small. Are they per month or per year?",
-      options: ["Per month", "Per year"],
+      options: RATE_UNIT_OPTIONS,
     });
     return;
   }
@@ -207,7 +214,7 @@ function readCompoundingFields(run: Run, pledge: PledgeDraft, row: TableRow): vo
       kind: "COMPOUNDING",
       field: "pledge.compoundingDuration",
       message: "The file does not say how interest compounds. Does interest compound, and how often?",
-      options: ["No compounding (simple interest)", "Monthly", "Half-yearly", "Yearly"],
+      options: COMPOUNDING_OPTIONS,
     });
     return;
   }
@@ -262,12 +269,7 @@ function readDuration(run: Run, setup: PledgeSetup, pledge: PledgeDraft, row: Ta
       kind: "DURATION",
       field: "pledge.durationMonths",
       message: `The values in "${head}" are all between 1 and 12. What do they count?`,
-      options: [
-        ...(periodDays === null ? [] : [`Periods of ${periodDays} days`]),
-        "Days",
-        "Months",
-        "Do not import this column",
-      ],
+      options: [...(periodDays === null ? [] : [durationPeriodsOption(periodDays)]), ...DURATION_OPTIONS],
     });
     return;
   }
@@ -446,7 +448,7 @@ export function stagePledges(
         kind: "GROUP_ITEMS",
         field: "pledge.pledgeRef",
         message: "The file has no pledge number. Should rows with the same customer, date and amount be one pledge with several items?",
-        options: ["Yes, group them", "No, each row is its own pledge"],
+        options: GROUP_ITEMS_OPTIONS,
       }, run.rows.length);
     } else groupByFields = run.answers.groupItemRows;
   }

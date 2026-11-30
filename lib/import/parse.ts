@@ -21,6 +21,7 @@
 // Errors carry a stable code and a generic message. They never contain file
 // contents, names or numbers from the file.
 
+import "server-only";
 import ExcelJS from "exceljs";
 import { Readable } from "node:stream";
 import { inflateRawSync } from "node:zlib";

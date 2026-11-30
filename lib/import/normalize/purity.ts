@@ -17,6 +17,7 @@ import {
   trimDecimal,
   wholeNumber,
 } from "./decimal";
+import { PURITY_QUESTION_OPTIONS } from "../stage/options";
 import { normalizeNumber } from "./numbers";
 import {
   type NormCtx,
@@ -47,7 +48,7 @@ export const KARAT_TO_PERCENT: Readonly<Record<number, string>> = {
 const KARAT_SUFFIX = /\s*(?:k|kt|karat|carat|ct|कैरेट|केरेट|कैरट|कैरेट्स)\.?$/i;
 const PERCENT_SUFFIX = /\s*(?:%|percent|प्रतिशत)$/i;
 
-export const PURITY_QUESTION_OPTIONS = ["Karat (e.g. 22)", "Fineness (e.g. 916)", "Percent (e.g. 91.6)"];
+export { PURITY_QUESTION_OPTIONS };
 
 function fromKarat(karatText: string): string | null {
   const n = Number(karatText);

@@ -11,6 +11,7 @@
 //  - a 45 s deadline covers every call (first, fallback, retry).
 // Logs carry the failure reason only, never the key, the prompt or any cell.
 
+import "server-only";
 import { FIELD_KEYS, FIELD_DESCRIPTIONS, type FieldKey } from "./fields";
 import { maskSample, type MaskInput } from "./mask";
 import {

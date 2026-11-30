@@ -5,6 +5,8 @@
 // again. Undo and commit chunks do, a few times, before they give up. Only
 // used around a whole transaction: never inside one.
 
+import "server-only";
+
 /** How often a transaction is run again after a deadlock. */
 export const DEADLOCK_RETRIES = 3;
 

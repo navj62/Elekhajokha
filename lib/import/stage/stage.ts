@@ -12,12 +12,7 @@ import { type PledgeDraft, continuationRows, rowPledgeNumbers, stagePledges } fr
 import { type Run, ask } from "./run";
 import type { Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge, StagedUnplacedItem } from "./types";
 import { validateCustomer, validateItem, validatePledge } from "./validate";
-
-const LAYOUT_OPTIONS = [
-  "One row per pledge",
-  "One row per item (several rows can be one pledge)",
-  "Customers only (no pledges)",
-];
+import { LAYOUT_OPTIONS } from "./options";
 
 function noticeMessage(notice: Notice): string {
   const n = notice.rowNumbers.length;

@@ -4,10 +4,15 @@
 // owner-written answer key in samples/expected/, and reports per-file and
 // overall accuracy (per field and layout).
 //
-//   npx tsx lib/import/ai/runMappingEval.ts            real run: calls the model
-//   npx tsx lib/import/ai/runMappingEval.ts --rescore  re-scores the saved results
-//                                                      against the keys; no model
-//                                                      call, no env, no network
+//   npx tsx --conditions=react-server lib/import/ai/runMappingEval.ts
+//       real run: calls the model
+//   npx tsx --conditions=react-server lib/import/ai/runMappingEval.ts --rescore
+//       re-scores the saved results against the keys; no model call, no env,
+//       no network
+//
+// --conditions=react-server is needed since Phase 5: the modules it runs are
+// marked `import "server-only"`, which throws in plain Node and is a no-op
+// under the react-server condition.
 //
 // Env (real run only): AI_BASE_URL, AI_API_KEY, AI_MODEL, loaded from
 // .env.local with Node's built-in process.loadEnvFile (no dotenv).

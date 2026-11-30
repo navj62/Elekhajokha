@@ -11,6 +11,7 @@
 // `metalContent` per item rounded to 3 dp and then summed, items 1 ms apart.
 // What that route leaves unset stays unset.
 
+import "server-only";
 import { Prisma } from "@prisma/client";
 import { CALCULATION_VERSION } from "@/lib/pledgeConstants";
 import { metalContent } from "@/lib/weights";

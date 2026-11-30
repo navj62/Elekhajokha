@@ -17,16 +17,16 @@ import type { ImportIssue } from "../types";
 import { type Draft, type Run, ask, cell, edited, fileCell, has, hasFor, httpsOrDrop, newDraft, take } from "./run";
 import type { StagedCustomer } from "./types";
 
-export const REGION_OPTIONS = [
-  "One region for all customers",
-  "Take it from each address",
-  "Use the full address as the region",
-];
-export const ADDRESS_OPTIONS = ["Use the customer's region as the address", "One address for all customers"];
-export const SAME_PERSON_OPTIONS = ["Same person", "Different people"];
-export const EXISTING_OPTIONS = ["Link to the existing customer", "Create a new customer"];
+import {
+  ADDRESS_OPTIONS,
+  EXISTING_OPTIONS,
+  INVALID_MOBILE_OPTIONS,
+  REGION_OPTIONS,
+  SAME_PERSON_OPTIONS,
+} from "./options";
+
+export { ADDRESS_OPTIONS, EXISTING_OPTIONS, INVALID_MOBILE_OPTIONS, REGION_OPTIONS, SAME_PERSON_OPTIONS };
 export const LINKED_NOTICE = "Linked to an existing customer; this file's customer details are ignored.";
-export const INVALID_MOBILE_OPTIONS = ["Yes, import them without a mobile", "No, I will fix the numbers"];
 
 type CustomerRow = Draft & {
   rowNumber: number;

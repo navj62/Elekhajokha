@@ -14,6 +14,7 @@
 // the same user states and fails if they ever disagree. If the rules in the
 // access route change, change them here too.
 
+import "server-only";
 import { SubscriptionStatus } from "@prisma/client";
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;

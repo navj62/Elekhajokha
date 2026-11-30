@@ -5,6 +5,7 @@
 // the URL is never trusted alone (`where: { id, userId }`), and rows under an
 // import are reached only after that scoped lookup. Server-only.
 
+import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { ColumnMapping } from "../ai/mappingSchema";

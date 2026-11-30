@@ -12,6 +12,7 @@
 // Writes no CashEntry and no Transaction: imported loans were paid out in the
 // past (docs/import-feature.md §3). Server-only.
 
+import "server-only";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";

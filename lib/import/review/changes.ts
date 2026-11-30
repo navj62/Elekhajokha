@@ -5,6 +5,7 @@
 // rows, and row changes are keyed by sheet row, so each request is resolved
 // against a fresh staging result of the current state. Pure: no database.
 
+import "server-only";
 import type { z } from "zod";
 import type { FieldKey } from "../ai/fields";
 import { normalizeMobile, splitNameAndMobile } from "../normalize/mobile";

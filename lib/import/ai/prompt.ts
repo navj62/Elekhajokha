@@ -4,6 +4,7 @@
 // in a delimited data block and the system prompt says it is untrusted data:
 // the model only returns a mapping and can never trigger anything.
 
+import "server-only";
 import { randomBytes } from "node:crypto";
 import {
   FIELD_DESCRIPTIONS,

@@ -4,6 +4,7 @@
 // User.id from requireImportAccess(). Nothing here returns or logs a value
 // from the file: replies carry statuses, codes and numbers.
 
+import "server-only";
 import { ImportHttpError, conflict, notFound } from "../review/http";
 import { flatten, runStage, sourceMeta, summarize } from "../review/restage";
 import { loadContext, loadState, saveStage } from "../review/store";

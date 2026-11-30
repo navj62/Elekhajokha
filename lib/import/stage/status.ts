@@ -20,7 +20,7 @@ const STATUS_WORDS: Record<string, StagedStatus> = {
   "बिका": "SOLD",
 };
 
-export const STATUS_OPTIONS = ["Active", "Released", "Sold"];
+export { STATUS_OPTIONS } from "./options";
 
 export function statusKey(text: string): string {
   return cleanText(text).normalize("NFC").toLowerCase();

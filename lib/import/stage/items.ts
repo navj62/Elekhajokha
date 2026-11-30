@@ -20,10 +20,9 @@ import { type ItemSetupRow, type Metal, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from 
 
 export type ItemDraft = Draft & { rowRef: string; rowNumber: number };
 
-export const TOLA_OPTIONS = ["11.664 g (standard tola)", "10 g", "I will enter these weights in grams"];
-export const SINGLE_WEIGHT_OPTIONS = ["Yes, use it as both", "No, I will enter the net weight"];
-export const PURITY_OPTIONS = ["One purity for gold and one for silver", "Purity for each item type and metal"];
-export const WEIGHT_UNIT_OPTIONS = ["Grams", "Kilograms", "Milligrams"];
+import { HEAVY_GOLD_OPTIONS, PURITY_OPTIONS, SINGLE_WEIGHT_OPTIONS, TOLA_OPTIONS, WEIGHT_UNIT_OPTIONS } from "./options";
+
+export { PURITY_OPTIONS, SINGLE_WEIGHT_OPTIONS, TOLA_OPTIONS, WEIGHT_UNIT_OPTIONS };
 
 const UNKNOWN_UNIT = /^Unknown weight unit "(.*)"/;
 const TOLA = /^This weight is in tola/;
@@ -296,7 +295,7 @@ export function buildItem(run: Run, row: TableRow): ItemDraft {
     const heavy: ImportIssue = questionIssue(
       { rowRef: item.rowRef, field: "grossWeight" },
       `This gold item weighs more than ${PLAUSIBLE_GOLD_ITEM_MAX_GRAMS} g. Is the weight in grams?`,
-      ["Yes, it is in grams", "No, I will correct it"],
+      HEAVY_GOLD_OPTIONS,
     );
     item.issues.push(heavy);
   }

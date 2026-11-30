@@ -4,6 +4,7 @@
 // AI_BASE_URL, AI_API_KEY and AI_MODEL. Never logs the key, the prompt, the
 // reply or any cell value; failures are reported as a coarse `kind` only.
 
+import "server-only";
 import { WIRE_SCHEMA_NAME, wireJsonSchema } from "./mappingSchema";
 import type { ChatMessage } from "./prompt";
 

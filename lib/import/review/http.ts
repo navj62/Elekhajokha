@@ -5,6 +5,7 @@
 // library, a stack trace, a cell value or a name. Logs carry the route and the
 // error class name only.
 
+import "server-only";
 import { NextResponse } from "next/server";
 
 /** Thrown anywhere under a route to answer with a status and a stable code. */

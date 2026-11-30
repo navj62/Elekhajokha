@@ -6,6 +6,7 @@
 // the stored rows and summary are replaced together, so no issue, check or
 // blocker number is ever kept from an older run (docs/import-notes.md).
 
+import "server-only";
 import type { FieldKey } from "../ai/fields";
 import type { ColumnMapping } from "../ai/mappingSchema";
 import type { CellValue, MergedRange, Table } from "../parse";

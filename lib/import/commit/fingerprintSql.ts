@@ -18,6 +18,7 @@
 // A hash only: no personal data is copied anywhere. Server-only. Every
 // fragment is constant SQL: no value from a request or a file is in it.
 
+import "server-only";
 import { Prisma } from "@prisma/client";
 
 const hashOf = (parts: Prisma.Sql) => Prisma.sql`encode(sha256(convert_to(jsonb_build_array(${parts})::text, 'UTF8')), 'hex')`;
