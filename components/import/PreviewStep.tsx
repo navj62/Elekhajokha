@@ -25,6 +25,8 @@ import { markAutoRun } from "./commitAutoRun";
 import { Count, ErrorNote, InfoNote } from "./parts";
 
 const PAGE_SIZE = 50;
+/** On "With problems", a row that leaves the list after a change most likely has no problem left. */
+const ROW_FIXED = "This row has no problems left, so it left the “With problems” list.";
 
 type Tab = ReadKind;
 const TAB_LABELS: Record<Tab, string> = {
@@ -125,11 +127,11 @@ export default function PreviewStep({ ctx }: { ctx: FlowContext }) {
     if (openRef && !loading && rowsPage && openRow === null) {
       const timer = setTimeout(() => {
         setOpenRef(null);
-        showToast(LOCAL_MESSAGES.ROW_GONE ?? "");
+        showToast(filter === "problems" ? ROW_FIXED : (LOCAL_MESSAGES.ROW_GONE ?? ""));
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [openRef, openRow, loading, rowsPage]);
+  }, [openRef, openRow, loading, rowsPage, filter]);
 
   if (!stage) return null;
   const { counts, blockers } = stage;
