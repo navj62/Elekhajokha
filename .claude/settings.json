@@ -1,8 +1,10 @@
 {
   "permissions": {
-    "defaultMode": "plan",
-    "disableBypassPermissionsMode": "disable",
-    "disableAutoMode": "disable",
+    "allow": [
+           "Bash(npx tsx --conditions=react-server lib/import/ai/runMappingEval.ts *)",
+      "Skill(impeccable)",
+      "Skill(impeccable:*)"
+    ],
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",
@@ -34,6 +36,9 @@
       "Edit(./next.config.ts)",
       "Edit(./vitest.config.ts)",
       "Edit(./components/layout/navConfig.ts)"
-    ]
+    ],
+    "defaultMode": "plan",
+    "disableBypassPermissionsMode": "disable",
+    "disableAutoMode": "disable"
   }
 }
