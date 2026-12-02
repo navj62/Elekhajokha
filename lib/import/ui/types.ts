@@ -8,10 +8,10 @@
 import type { FieldKey, Layout } from "../ai/fields";
 import type { ColumnMapping } from "../ai/mappingSchema";
 import type { ImportBlockers } from "../stage/blockers";
-import type { FileAnswers, FileQuestion, Notice, StageCounts, StageLayout } from "../stage/types";
+import type { FileAnswers, FileQuestion, ItemTypeEntry, ItemTypeLine, Notice, StageCounts, StageLayout } from "../stage/types";
 import type { ImportIssue } from "../types";
 
-export type { ColumnMapping, FieldKey, FileAnswers, FileQuestion, ImportBlockers, ImportIssue, Layout, Notice, StageCounts };
+export type { ColumnMapping, FieldKey, FileAnswers, FileQuestion, ImportBlockers, ImportIssue, ItemTypeEntry, ItemTypeLine, Layout, Notice, StageCounts };
 
 export type CellValue = string | number | boolean | null;
 
@@ -26,6 +26,10 @@ export type StageSummary = {
   blockers: ImportBlockers;
   newItemTypes: string[];
   excludedRows: number;
+  /** Only when read with `itemTypes: true` (up to 2,000 lines). */
+  itemTypeLines?: ItemTypeLine[];
+  /** The shared item type list every dropdown reads (D3). */
+  itemTypeList?: ItemTypeEntry[];
 };
 
 export type SourceMeta = {
@@ -59,6 +63,8 @@ export type RowData = {
   link?: { customerId: string } | null;
   notice?: string;
   candidates?: { rowRef: string; customerRef: string }[];
+  /** Item rows: the owner chose this item's type on the row itself (it keeps it when its line changes). */
+  ownType?: true;
 };
 
 export type StagedRow = {

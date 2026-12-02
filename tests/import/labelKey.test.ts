@@ -54,7 +54,7 @@ describe("indexCatalogue: one type per name, chosen the same way every time", ()
   });
 });
 
-it.each(["lib/import/commit/store.ts", "lib/import/stage/itemTypes.ts", "lib/import/stage/items.ts"])(
+it.each(["lib/import/commit/store.ts", "lib/import/stage/itemTypes.ts", "lib/import/stage/items.ts", "lib/import/ui/itemTypeDrafts.ts", "lib/import/ui/typePicker.ts"])(
   "%s has no label comparison of its own",
   (file) => {
     const source = readFileSync(path.resolve(__dirname, "../..", file), "utf8");

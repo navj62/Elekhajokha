@@ -46,6 +46,8 @@ export const LOCAL_MESSAGES: Readonly<Record<string, string>> = {
   NO_SUCH_QUESTION: "This question was already answered or no longer applies.",
   NOT_A_CANDIDATE: "This item can only go into one of the pledges listed.",
   LAST_ITEM: "This is the pledge's only item. Exclude the pledge instead.",
+  // The server sends its own text for this one; kept here in case a reply loses it.
+  UNKNOWN_ITEM_TYPE: "That item type is not in the list any more. Choose again.",
 };
 
 export const FALLBACK_MESSAGE = "Something went wrong. Try again.";

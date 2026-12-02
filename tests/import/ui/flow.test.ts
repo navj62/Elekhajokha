@@ -18,13 +18,20 @@ import {
 import { MutationGate, UNSETTLED_WINDOW_MS } from "../../../lib/import/ui/mutationGate";
 import { clampPage, editableFields, fieldKeyOf, reresolve, rowFlags, rowTitle } from "../../../lib/import/ui/rowState";
 import { IMPORT_STATUS_LABELS, listAction } from "../../../lib/import/ui/statusLabels";
-import { allowedSteps, resolveStep } from "../../../lib/import/ui/steps";
+import { allowedSteps, canOpen, resolveStep } from "../../../lib/import/ui/steps";
 import type { ChunkReply, ImportStatus, StageSummary, StagedRow } from "../../../lib/import/ui/types";
 
 const STATUSES: ImportStatus[] = ["UPLOADED", "MAPPED", "IN_REVIEW", "COMMITTING", "COMMITTED", "FAILED", "UNDONE", "DISCARDED"];
 
-const summary = (openQuestions: number): StageSummary =>
-  ({ openQuestions: Array.from({ length: openQuestions }, () => ({})) }) as unknown as StageSummary;
+const summary = (openQuestions: number, over: { itemSetup?: boolean; items?: number; layout?: string } = {}): StageSummary =>
+  ({
+    layout: over.layout ?? "ROW_PER_PLEDGE",
+    counts: { items: over.items ?? 0, unplacedItems: 0 },
+    openQuestions: [
+      ...Array.from({ length: openQuestions }, () => ({ kind: "REGION" })),
+      ...(over.itemSetup ? [{ kind: "ITEM_SETUP" }] : []),
+    ],
+  }) as unknown as StageSummary;
 
 describe("resolveStep: ?step= is checked against the status", () => {
   it("each status falls back to its own step", () => {
@@ -53,6 +60,30 @@ describe("resolveStep: ?step= is checked against the status", () => {
       expect(listAction(status)).not.toBeNull();
       expect(allowedSteps(status).length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("the Item types step (owner decisions A5, A11)", () => {
+  it("sits between Questions and Preview, and only when the file has items", () => {
+    expect(allowedSteps("IN_REVIEW", summary(0, { items: 3 }))).toEqual(["mapping", "questions", "itemTypes", "preview"]);
+    expect(allowedSteps("IN_REVIEW", summary(0, { items: 0 }))).toEqual(["mapping", "questions", "preview"]);
+    expect(allowedSteps("IN_REVIEW", summary(0, { items: 3, layout: "CUSTOMERS_ONLY" }))).toEqual(["mapping", "questions", "preview"]);
+  });
+
+  it("opens by default after the questions, before the preview", () => {
+    expect(resolveStep("IN_REVIEW", summary(1, { items: 3, itemSetup: true }), null)).toBe("questions");
+    expect(resolveStep("IN_REVIEW", summary(0, { items: 3, itemSetup: true }), null)).toBe("itemTypes");
+    expect(resolveStep("IN_REVIEW", summary(0, { items: 3 }), null)).toBe("preview");
+  });
+
+  it("the preview is locked while the item types are open, except for an owner already in it", () => {
+    const open = summary(0, { items: 3, itemSetup: true });
+    expect(canOpen("preview", "IN_REVIEW", open)).toBe(false);
+    expect(resolveStep("IN_REVIEW", open, "preview")).toBe("itemTypes");
+    expect(resolveStep("IN_REVIEW", open, "preview", true)).toBe("preview");
+    // Questions and Columns stay open.
+    expect(resolveStep("IN_REVIEW", open, "questions")).toBe("questions");
+    expect(resolveStep("IN_REVIEW", summary(0, { items: 3 }), "preview")).toBe("preview");
   });
 });
 

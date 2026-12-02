@@ -1,0 +1,205 @@
+// The Item types step's unsaved choices: what a line shows, its notes, the
+// filters and search, and the one patch a Save sends (owner decisions D1-D6,
+// A1-A12). Pure.
+
+import { describe, expect, it } from "vitest";
+import type { ItemTypeEntry, ItemTypeLine } from "../../../lib/import/stage/types";
+import {
+  type Drafts,
+  EMPTY_DRAFTS,
+  ITEM_TYPE_TEXTS,
+  buildItemTypesPatch,
+  choiceProblem,
+  inFilter,
+  lineNotes,
+  matchesSearch,
+  newTypeNames,
+  shownChoice,
+  typeOptions,
+  unsavedCount,
+} from "../../../lib/import/ui/itemTypeDrafts";
+
+const LIST: ItemTypeEntry[] = [
+  { label: "Chain", source: "STANDARD" },
+  { label: "Anklet", source: "STANDARD" },
+  { label: "Earrings", source: "STANDARD" },
+  { label: "Nath Set", source: "YOURS" },
+];
+
+const line = (key: string, over: Partial<ItemTypeLine> = {}): ItemTypeLine => ({
+  key,
+  text: key,
+  cleaned: key,
+  otherSpellings: 0,
+  rowCount: 2,
+  exampleRows: [2, 3],
+  decided: null,
+  labels: [],
+  needsType: true,
+  needsMetal: false,
+  ownChoices: 0,
+  ...over,
+});
+const drafts = (types: Drafts["types"], over: Partial<Drafts> = {}): Drafts => ({ ...EMPTY_DRAFTS, types, ...over });
+const save = (lines: ItemTypeLine[], d: Drafts, seen: string[] = [], list = LIST) => buildItemTypesPatch(lines, d, list, new Set(seen), [], {});
+
+describe("what a line shows", () => {
+  it("the owner's draft, else the saved answer, else the suggestion (marked)", () => {
+    const open = line("tops", { suggestedType: "Earrings" });
+    expect(shownChoice(open, EMPTY_DRAFTS)).toEqual({ choice: { mode: "EXISTING", label: "Earrings" }, suggested: true });
+    const saved = line("kamarbandh", { decided: "CREATE", labels: ["Kamarbandh"], name: "Kamarbandh", needsType: false });
+    expect(shownChoice(saved, EMPTY_DRAFTS)).toEqual({ choice: { mode: "NEW", name: "Kamarbandh" }, suggested: false });
+    const auto = line("chain", { decided: "AUTO", labels: ["Chain"], needsType: false });
+    expect(shownChoice(auto, drafts({ chain: { mode: "NEW", name: "Sone Chain" } })).choice).toEqual({ mode: "NEW", name: "Sone Chain" });
+  });
+});
+
+describe("names (D2, the app's rule)", () => {
+  it("empty or over 50 characters is a problem on the line; 50 is fine", () => {
+    expect(choiceProblem({ mode: "NEW", name: "   " })).toBe(ITEM_TYPE_TEXTS.nameEmpty);
+    expect(choiceProblem({ mode: "NEW", name: "x".repeat(51) })).toBe(ITEM_TYPE_TEXTS.nameTooLong);
+    expect(choiceProblem({ mode: "NEW", name: ` ${"x".repeat(50)} ` })).toBeNull();
+    expect(choiceProblem({ mode: "EXISTING", label: null })).toBeNull();
+  });
+
+  it("a name that is a shop type joins it, shown in the shop's spelling", () => {
+    const lines = [line("ki chain tola")];
+    expect(lineNotes(lines[0] as ItemTypeLine, lines, drafts({ "ki chain tola": { mode: "NEW", name: "  CHAIN " } }), LIST)).toEqual(["Joins existing type: Chain"]);
+    expect(lineNotes(lines[0] as ItemTypeLine, lines, drafts({ "ki chain tola": { mode: "NEW", name: "nath  set" } }), LIST)).toEqual(["Joins existing type: Nath Set"]);
+  });
+
+  it("two lines with the same new name (case, spaces, Unicode form) share one type; each line says so", () => {
+    const nfd = "कड़ा".normalize("NFD");
+    const lines = [line("a"), line("b"), line("c")];
+    const d = drafts({ a: { mode: "NEW", name: "कड़ा Set" }, b: { mode: "NEW", name: ` ${nfd}  set` }, c: { mode: "NEW", name: "Other Thing" } });
+    expect(lineNotes(lines[0] as ItemTypeLine, lines, d, LIST)).toEqual(["Same new type as 1 other line"]);
+    expect(lineNotes(lines[1] as ItemTypeLine, lines, d, LIST)).toEqual(["Same new type as 1 other line"]);
+    expect(lineNotes(lines[2] as ItemTypeLine, lines, d, LIST)).toEqual([]);
+    expect([...newTypeNames(lines, d, LIST).values()]).toEqual(["कड़ा Set", "Other Thing"]);
+  });
+
+  it("renaming a line other lines share: only this line changes, and it says the others keep the name (A6)", () => {
+    const shared = { decided: "CREATE" as const, labels: ["Sone Chain"], name: "Sone Chain", needsType: false, sharedWith: 1 };
+    const lines = [line("a", shared), line("b", shared)];
+    const d = drafts({ a: { mode: "NEW", name: "Gold Chain" } });
+    expect(lineNotes(lines[0] as ItemTypeLine, lines, d, LIST)).toEqual(["1 other line uses “Sone Chain”. It keeps that name."]);
+    const result = save(lines, d);
+    expect(result).toEqual({ patch: { itemTypes: { a: { action: "CREATE", label: "Gold Chain" } } }, changes: 1 });
+  });
+
+  it("the shop's list writes the type twice, a tie, rows with their own type: each has its note", () => {
+    const lines = [
+      line("nath", { decided: "MAP", labels: ["Nath Set"], needsType: false, duplicateInCatalogue: true }),
+      line("anklet", { tie: ["Anklet", "Payal"] }),
+      line("kada", { ownChoices: 1, rowCount: 3 }),
+      line("hasli", { ownChoices: 2, rowCount: 2, needsType: false }),
+    ];
+    expect(lines.map((entry) => lineNotes(entry, lines, EMPTY_DRAFTS, LIST))).toEqual([
+      ["Your list has more than one type named “Nath Set”. This one is used."],
+      ["More than one of your types fits this name: Anklet, Payal. Choose one."],
+      ["1 row has its own type set in the preview. It keeps it."],
+      ["Every row of this name has its own type set in the preview, so this line needs no choice."],
+    ]);
+  });
+});
+
+describe("the shared list in the picker (D3)", () => {
+  it("standard types, the shop's types, then this import's new ones, saved and unsaved, each name once", () => {
+    const list = [...LIST, { label: "Jhumka", source: "NEW" as const }];
+    const lines = [line("a"), line("b")];
+    const d = drafts({ a: { mode: "NEW", name: "jhumka" }, b: { mode: "NEW", name: "Bajuband" } });
+    expect(typeOptions(list, newTypeNames(lines, d, list)).map((option) => [option.label, option.group])).toEqual([
+      ["Chain", "Standard types"],
+      ["Anklet", "Standard types"],
+      ["Earrings", "Standard types"],
+      ["Nath Set", "Your types"],
+      ["Jhumka", "New in this import"],
+      ["Bajuband", "New in this import"],
+    ]);
+  });
+});
+
+describe("Save", () => {
+  it("one patch for every changed line on every page; unchanged and saved lines are not sent", () => {
+    const lines = [
+      line("a"),
+      line("b"),
+      line("c", { decided: "MAP", labels: ["Chain"], needsType: false }),
+      line("d", { decided: "AUTO", labels: ["Anklet"], needsType: false }),
+    ];
+    const d = drafts({ a: { mode: "EXISTING", label: "chain" }, b: { mode: "NEW", name: " Kamar  bandh " }, c: { mode: "EXISTING", label: "CHAIN" } });
+    expect(save(lines, d)).toEqual({
+      patch: { itemTypes: { a: { action: "MAP", label: "chain" }, b: { action: "CREATE", label: "Kamar bandh" } } },
+      changes: 2,
+    });
+  });
+
+  it("a new type of this import picked from the list is sent as a new type under that name (no line points at another)", () => {
+    const lines = [line("a"), line("b")];
+    const d = drafts({ a: { mode: "NEW", name: "Jhumka" }, b: { mode: "EXISTING", label: "Jhumka" } });
+    expect(save(lines, d)).toMatchObject({ patch: { itemTypes: { a: { action: "CREATE", label: "Jhumka" }, b: { action: "CREATE", label: "Jhumka" } } } });
+  });
+
+  it("an automatic match the owner changes is sent (Payel → Payal)", () => {
+    const lines = [line("anklet", { decided: "AUTO", labels: ["Anklet"], needsType: false, text: "Payel" })];
+    expect(save(lines, drafts({ anklet: { mode: "NEW", name: "Payal" } }))).toMatchObject({ patch: { itemTypes: { anklet: { action: "CREATE", label: "Payal" } } } });
+  });
+
+  it("a suggestion is stored only for a line that was on screen (A12)", () => {
+    const lines = [line("tops", { suggestedType: "Earrings" }), line("tops2", { suggestedType: "Earrings" })];
+    expect(save(lines, EMPTY_DRAFTS, ["tops"])).toEqual({ patch: { itemTypes: { tops: { action: "MAP", label: "Earrings" } } }, changes: 1 });
+    expect(save(lines, EMPTY_DRAFTS, [])).toEqual({ patch: {}, changes: 0 });
+  });
+
+  it("a line with a bad name stops the Save and is named; nothing is sent", () => {
+    const lines = [line("a"), line("b")];
+    expect(save(lines, drafts({ a: { mode: "NEW", name: "" }, b: { mode: "NEW", name: "Fine" } }))).toEqual({ problem: ITEM_TYPE_TEXTS.fixLines, keys: ["a"] });
+  });
+
+  it("metals for lines that need one, and purity pairs merged into the stored table", () => {
+    const lines = [line("a", { needsMetal: true, needsType: false, decided: "AUTO", labels: ["Chain"] })];
+    const purity = { [`Chain\u0000GOLD`]: "91.6" };
+    const result = buildItemTypesPatch(lines, drafts({}, { metals: { a: "GOLD" }, purity }), LIST, new Set(), [{ itemType: "Chain", metal: "GOLD" }], {
+      purity: { mode: "TABLE", rows: [{ itemType: "chain", metal: "GOLD", purity: "80" }, { itemType: "Ring", metal: "GOLD", purity: "91.6" }] },
+    });
+    expect(result).toEqual({
+      patch: {
+        metalByType: { a: "GOLD" },
+        purity: { mode: "TABLE", rows: [{ itemType: "Ring", metal: "GOLD", purity: "91.6" }, { itemType: "Chain", metal: "GOLD", purity: "91.6" }] },
+      },
+      changes: 2,
+    });
+  });
+
+  it("unsaved changes count only the owner's own choices (for the leave warning)", () => {
+    const lines = [line("a", { suggestedType: "Earrings" }), line("b", { decided: "MAP", labels: ["Chain"], needsType: false })];
+    expect(unsavedCount(lines, EMPTY_DRAFTS)).toBe(0);
+    expect(unsavedCount(lines, drafts({ b: { mode: "EXISTING", label: "chain" } }))).toBe(0);
+    expect(unsavedCount(lines, drafts({ a: { mode: "EXISTING", label: "Chain" } }, { purity: { x: "91.6", y: " " } }))).toBe(2);
+  });
+});
+
+describe("filters and search", () => {
+  const lines = [
+    line("tops", { text: "Tops jodi", suggestedType: "Earrings" }),
+    line("chain", { text: "चांदी चैन १", decided: "AUTO", labels: ["Chain"], needsType: false }),
+    line("kamarbandh", { decided: "CREATE", labels: ["Kamarbandh"], name: "Kamarbandh", needsType: false }),
+    line("hasli", { decided: "MAP", labels: ["Chain"], needsType: false, needsMetal: true }),
+  ];
+  const keys = (filter: Parameters<typeof inFilter>[2], d = EMPTY_DRAFTS) => lines.filter((entry) => inFilter(entry, d, filter, LIST)).map((entry) => entry.key);
+
+  it("needs a choice, new types, matched automatically, not saved", () => {
+    expect(keys("OPEN")).toEqual(["tops", "hasli"]);
+    expect(keys("NEW")).toEqual(["kamarbandh"]);
+    expect(keys("AUTO")).toEqual(["chain"]);
+    expect(keys("UNSAVED", drafts({ chain: { mode: "NEW", name: "Sone Chain" } }))).toEqual(["chain"]);
+    expect(keys("ALL")).toHaveLength(4);
+  });
+
+  it("search ignores case and spacing, and finds the text, the type and the name being typed", () => {
+    expect(lines.filter((entry) => matchesSearch(entry, EMPTY_DRAFTS, "  TOPS ")).map((entry) => entry.key)).toEqual(["tops"]);
+    expect(lines.filter((entry) => matchesSearch(entry, EMPTY_DRAFTS, "chain")).map((entry) => entry.key)).toEqual(["chain", "hasli"]);
+    expect(lines.filter((entry) => matchesSearch(entry, EMPTY_DRAFTS, "चैन")).map((entry) => entry.key)).toEqual(["chain"]);
+    expect(lines.filter((entry) => matchesSearch(entry, drafts({ tops: { mode: "NEW", name: "Jhumki" } }), "jhum")).map((entry) => entry.key)).toEqual(["tops"]);
+  });
+});

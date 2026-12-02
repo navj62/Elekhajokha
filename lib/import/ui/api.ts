@@ -80,7 +80,8 @@ const json = (method: string, body?: unknown): RequestInit => ({
 
 const base = (id: string) => `/api/import/${encodeURIComponent(id)}`;
 
-export type ReadQuery = { kind?: ReadKind; filter?: "all" | "problems"; page?: number; pageSize?: number };
+/** `itemTypes`: include the lines of the Item types step (left out otherwise). */
+export type ReadQuery = { kind?: ReadKind; filter?: "all" | "problems"; page?: number; pageSize?: number; itemTypes?: boolean };
 
 export function readQueryString(query: ReadQuery = {}): string {
   const params = new URLSearchParams();
@@ -88,6 +89,7 @@ export function readQueryString(query: ReadQuery = {}): string {
   if (query.filter && query.filter !== "all") params.set("filter", query.filter);
   if (query.page && query.page > 1) params.set("page", String(query.page));
   if (query.pageSize) params.set("pageSize", String(query.pageSize));
+  if (query.itemTypes) params.set("itemTypes", "1");
   const text = params.toString();
   return text === "" ? "" : `?${text}`;
 }

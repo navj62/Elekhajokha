@@ -1,0 +1,264 @@
+// lib/import/ui/itemTypeDrafts.ts
+//
+// The Item types step's choices before they are saved (owner decisions D1-D6,
+// A1-A12, 2026-12-02): what each line shows, the notes under it, the filters
+// and search, and the one answers patch a Save sends. Pure and client-safe.
+//
+// Names are compared with labelKey only, the one comparison of type names
+// (lib/import/stage/itemType.ts); the server checks everything again.
+
+import { labelKey, typeName } from "../stage/itemType";
+import type { ItemTypeEntry, ItemTypeLine, Metal, PurityAnswer } from "../stage/types";
+import { isDecimalText, purityKey } from "./answerOptions";
+import type { AnswersPatchBody } from "./bodies";
+import type { FileAnswers } from "./types";
+
+/** The app's item type rule (app/api/item-types/route.ts): at most 50 characters. */
+export const MAX_TYPE_NAME = 50;
+/** Lines per page on the step. */
+export const LINES_PER_PAGE = 50;
+
+/** A line's choice: one of the shop's types or this import's (by name), or a new type under a name. */
+export type LineChoice = { mode: "EXISTING"; label: string | null } | { mode: "NEW"; name: string };
+
+/** The owner's unsaved choices, kept across pages until Save. */
+export type Drafts = {
+  /** Per line key: only lines the owner touched. */
+  types: Readonly<Record<string, LineChoice>>;
+  metals: Readonly<Record<string, Metal>>;
+  /** purityKey(type, metal) → the purity as typed. */
+  purity: Readonly<Record<string, string>>;
+};
+
+export const EMPTY_DRAFTS: Drafts = { types: {}, metals: {}, purity: {} };
+
+export const ITEM_TYPE_TEXTS = {
+  nameEmpty: "Type a name for the new type.",
+  nameTooLong: `Item type names can be at most ${MAX_TYPE_NAME} characters.`,
+  purity: "Type each purity as a number, for example 91.6.",
+  fixLines: "Fix the lines marked below before saving.",
+} as const;
+
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
+
+/** The line as saved on the server, as a choice. Null while it has none. */
+export function savedChoice(line: ItemTypeLine): LineChoice | null {
+  if (line.decided === "CREATE") return { mode: "NEW", name: line.name ?? line.labels[0] ?? "" };
+  if (line.decided === "MAP") return { mode: "EXISTING", label: line.labels[0] ?? null };
+  // Matched automatically: one type, or one per metal (then no single type is shown).
+  if (line.decided === "AUTO") return { mode: "EXISTING", label: line.labels.length === 1 ? (line.labels[0] ?? null) : null };
+  return null;
+}
+
+/**
+ * What a line shows: the owner's draft, else the saved state, else its
+ * suggestion (marked Suggested; never stored unless the line was seen, A12).
+ */
+export function shownChoice(line: ItemTypeLine, drafts: Drafts): { choice: LineChoice | null; suggested: boolean } {
+  const own = drafts.types[line.key];
+  if (own) return { choice: own, suggested: false };
+  const saved = savedChoice(line);
+  if (saved) return { choice: saved, suggested: false };
+  if (line.needsType && line.suggestedType !== undefined) return { choice: { mode: "EXISTING", label: line.suggestedType }, suggested: true };
+  return { choice: null, suggested: false };
+}
+
+function sameChoice(a: LineChoice | null, b: LineChoice | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.mode === "EXISTING" && b.mode === "EXISTING") return (a.label === null ? "" : labelKey(a.label)) === (b.label === null ? "" : labelKey(b.label));
+  if (a.mode === "NEW" && b.mode === "NEW") return typeName(a.name) === typeName(b.name);
+  return false;
+}
+
+/** A line's draft differs from what is saved. */
+export const isChanged = (line: ItemTypeLine, drafts: Drafts): boolean => {
+  const own = drafts.types[line.key];
+  return own !== undefined && !sameChoice(own, savedChoice(line));
+};
+
+/** The problem with a choice, or null. Only a new type's name can have one. */
+export function choiceProblem(choice: LineChoice | null): string | null {
+  if (choice === null || choice.mode !== "NEW") return null;
+  const name = typeName(choice.name);
+  if (name === "") return ITEM_TYPE_TEXTS.nameEmpty;
+  if (name.length > MAX_TYPE_NAME) return ITEM_TYPE_TEXTS.nameTooLong;
+  return null;
+}
+
+/** The shop's types (standard, then its own), by labelKey. */
+function shopTypes(list: readonly ItemTypeEntry[]): Map<string, ItemTypeEntry> {
+  return new Map(list.filter((entry) => entry.source !== "NEW").map((entry) => [labelKey(entry.label), entry]));
+}
+
+/** The new type a line makes, by labelKey, or null (an existing type, or nothing yet). Spelled as written. */
+function newTypeOf(choice: LineChoice | null, shop: ReadonlyMap<string, ItemTypeEntry>, newNames: ReadonlyMap<string, string>): { key: string; name: string } | null {
+  if (choice === null) return null;
+  const name = choice.mode === "NEW" ? typeName(choice.name) : (choice.label ?? "");
+  const key = labelKey(name);
+  if (key === "" || shop.has(key)) return null;
+  if (choice.mode === "EXISTING" && !newNames.has(key)) return null;
+  return { key, name };
+}
+
+/** This import's new types, saved and unsaved, by labelKey → the first spelling (saved list first, then lines in order). */
+export function newTypeNames(lines: readonly ItemTypeLine[], drafts: Drafts, list: readonly ItemTypeEntry[]): Map<string, string> {
+  const shop = shopTypes(list);
+  const names = new Map<string, string>();
+  for (const entry of list) if (entry.source === "NEW" && !names.has(labelKey(entry.label))) names.set(labelKey(entry.label), entry.label);
+  for (const line of lines) {
+    const { choice } = shownChoice(line, drafts);
+    if (choice?.mode !== "NEW") continue;
+    const name = typeName(choice.name);
+    const key = labelKey(name);
+    if (key !== "" && !shop.has(key) && !names.has(key) && name.length <= MAX_TYPE_NAME) names.set(key, name);
+  }
+  return names;
+}
+
+export type PickerOption = { value: string; label: string; group: string };
+
+/** The one shared list (D3) as picker options: standard types, the shop's types, then new types of this import. */
+export function typeOptions(list: readonly ItemTypeEntry[], newNames: ReadonlyMap<string, string>): PickerOption[] {
+  const group = { STANDARD: "Standard types", YOURS: "Your types", NEW: "New in this import" } as const;
+  const options: PickerOption[] = list.filter((entry) => entry.source !== "NEW").map((entry) => ({ value: entry.label, label: entry.label, group: group[entry.source] }));
+  for (const name of newNames.values()) options.push({ value: name, label: name, group: group.NEW });
+  return options;
+}
+
+/** The notes under a line, worked out live from the drafts. */
+export function lineNotes(line: ItemTypeLine, lines: readonly ItemTypeLine[], drafts: Drafts, list: readonly ItemTypeEntry[]): string[] {
+  const notes: string[] = [];
+  const own = drafts.types[line.key];
+  const { choice } = shownChoice(line, drafts);
+  const shop = shopTypes(list);
+  const newNames = newTypeNames(lines, drafts, list);
+
+  if (choice?.mode === "NEW") {
+    const joined = shop.get(labelKey(choice.name));
+    if (joined) notes.push(`Joins existing type: ${joined.label}`);
+  }
+  const mine = newTypeOf(choice, shop, newNames);
+  const others = lines.filter((other) => other.key !== line.key);
+  if (mine !== null) {
+    const sharing = others.filter((other) => newTypeOf(shownChoice(other, drafts).choice, shop, newNames)?.key === mine.key).length;
+    if (sharing > 0) notes.push(`Same new type as ${plural(sharing, "other line", "other lines")}`);
+  }
+  // Renaming a new type that other lines also give (A6): they keep the old name.
+  const saved = savedChoice(line);
+  if (own !== undefined && saved?.mode === "NEW" && line.joins === undefined) {
+    const before = labelKey(saved.name);
+    const after = choice === null ? "" : choice.mode === "NEW" ? labelKey(choice.name) : labelKey(choice.label ?? "");
+    if (after !== before) {
+      const keeping = others.filter((other) => newTypeOf(shownChoice(other, drafts).choice, shop, newNames)?.key === before).length;
+      if (keeping > 0) notes.push(`${plural(keeping, "other line uses", "other lines use")} “${saved.name}”. ${keeping === 1 ? "It keeps" : "They keep"} that name.`);
+    }
+  }
+  if (own === undefined && line.duplicateInCatalogue && line.labels[0] !== undefined) {
+    notes.push(`Your list has more than one type named “${line.labels[0]}”. This one is used.`);
+  }
+  if (own === undefined && line.tie !== undefined && line.tie.length > 0) {
+    notes.push(`More than one of your types fits this name: ${line.tie.join(", ")}. Choose one.`);
+  }
+  if (line.ownChoices > 0) {
+    notes.push(
+      line.ownChoices >= line.rowCount
+        ? "Every row of this name has its own type set in the preview, so this line needs no choice."
+        : `${plural(line.ownChoices, "row has its own type", "rows have their own type")} set in the preview. ${line.ownChoices === 1 ? "It keeps" : "They keep"} it.`,
+    );
+  }
+  return notes;
+}
+
+export type LineFilter = "OPEN" | "ALL" | "NEW" | "AUTO" | "UNSAVED";
+
+/** Whether a line belongs under a filter. */
+export function inFilter(line: ItemTypeLine, drafts: Drafts, filter: LineFilter, list: readonly ItemTypeEntry[] = []): boolean {
+  switch (filter) {
+    case "ALL":
+      return true;
+    case "OPEN":
+      return line.needsType || line.needsMetal;
+    case "AUTO":
+      return line.decided === "AUTO" && drafts.types[line.key] === undefined;
+    case "UNSAVED":
+      return isChanged(line, drafts) || drafts.metals[line.key] !== undefined;
+    case "NEW": {
+      const { choice } = shownChoice(line, drafts);
+      return choice?.mode === "NEW" && !shopTypes(list).has(labelKey(choice.name));
+    }
+  }
+}
+
+/** Search over the line's text, its cleaned name, its type and the name being typed (labelKey: case and spacing do not matter). */
+export function matchesSearch(line: ItemTypeLine, drafts: Drafts, query: string): boolean {
+  const wanted = labelKey(query);
+  if (wanted === "") return true;
+  const { choice } = shownChoice(line, drafts);
+  const shown = choice === null ? "" : choice.mode === "NEW" ? choice.name : (choice.label ?? "");
+  return [line.text, line.cleaned, line.key, line.name ?? "", shown, ...line.labels].some((text) => labelKey(text).includes(wanted));
+}
+
+export type SaveResult = { patch: AnswersPatchBody; changes: number } | { problem: string; keys: string[] };
+
+/**
+ * The one answers patch a Save sends: every line the owner changed (on any
+ * page), the suggestions of lines that were on screen (A12), the metals, and
+ * the purity pairs typed. A type of this import picked from the list is sent
+ * as a new type under that name (A6: no line ever points at another line).
+ */
+export function buildItemTypesPatch(
+  lines: readonly ItemTypeLine[],
+  drafts: Drafts,
+  list: readonly ItemTypeEntry[],
+  seen: ReadonlySet<string>,
+  purityRows: readonly { itemType: string; metal: Metal }[],
+  stored: FileAnswers,
+): SaveResult {
+  const shop = shopTypes(list);
+  const newNames = newTypeNames(lines, drafts, list);
+  const itemTypes: Record<string, { action: "MAP" | "CREATE"; label: string }> = {};
+  const metalByType: Record<string, Metal> = {};
+  const wrong: string[] = [];
+
+  for (const line of lines) {
+    const own = drafts.types[line.key];
+    if (own !== undefined && isChanged(line, drafts)) {
+      if (choiceProblem(own) !== null) {
+        wrong.push(line.key);
+        continue;
+      }
+      if (own.mode === "NEW") itemTypes[line.key] = { action: "CREATE", label: typeName(own.name) };
+      else if (own.label !== null) {
+        const isNew = newTypeOf(own, shop, newNames) !== null;
+        itemTypes[line.key] = { action: isNew ? "CREATE" : "MAP", label: typeName(own.label) };
+      }
+    } else if (own === undefined && line.needsType && line.suggestedType !== undefined && seen.has(line.key)) {
+      itemTypes[line.key] = { action: "MAP", label: line.suggestedType };
+    }
+    const metal = drafts.metals[line.key];
+    if (line.needsMetal && metal !== undefined) metalByType[line.key] = metal;
+  }
+  if (wrong.length > 0) return { problem: ITEM_TYPE_TEXTS.fixLines, keys: wrong };
+
+  const typed = purityRows
+    .map((pair) => ({ ...pair, purity: (drafts.purity[purityKey(pair.itemType, pair.metal)] ?? "").trim() }))
+    .filter((pair) => pair.purity !== "");
+  if (typed.some((pair) => !isDecimalText(pair.purity))) return { problem: ITEM_TYPE_TEXTS.purity, keys: [] };
+
+  const patch: AnswersPatchBody = {};
+  if (Object.keys(itemTypes).length > 0) patch.itemTypes = itemTypes;
+  if (Object.keys(metalByType).length > 0) patch.metalByType = metalByType;
+  if (typed.length > 0) {
+    // The purity answer is replaced whole on the server: keep the stored pairs, replace the same type and metal.
+    const before: PurityAnswer | undefined = stored.purity;
+    const kept = before?.mode === "TABLE" ? before.rows.filter((row) => !typed.some((t) => labelKey(t.itemType) === labelKey(row.itemType) && t.metal === row.metal)) : [];
+    patch.purity = { mode: "TABLE", rows: [...kept.map((row) => ({ ...row })), ...typed] };
+  }
+  return { patch, changes: Object.keys(itemTypes).length + Object.keys(metalByType).length + typed.length };
+}
+
+/** Unsaved changes the owner made (for the leave warning and the "Not saved" filter); suggestions are not counted. */
+export function unsavedCount(lines: readonly ItemTypeLine[], drafts: Drafts): number {
+  const typed = Object.values(drafts.purity).filter((text) => text.trim() !== "").length;
+  return lines.filter((line) => isChanged(line, drafts)).length + Object.keys(drafts.metals).length + typed;
+}
