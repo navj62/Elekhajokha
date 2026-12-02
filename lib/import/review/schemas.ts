@@ -6,14 +6,37 @@
 import { z } from "zod";
 import { FIELD_KEYS, LAYOUTS, type FieldKey } from "../ai/fields";
 import type { ColumnMapping, FieldMapping } from "../ai/mappingSchema";
+import { typeName } from "../stage/itemType";
 import { PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "../stage/types";
 
 const MAX_KEYS = 2000;
-const key = z.string().min(1).max(300);
+/** A per-subject answer key. Item-type and metal answers are keyed by the item text's typeKey, which can be long. */
+const key = z.string().min(1).max(1000);
 const text = (max: number) => z.string().trim().min(1).max(max);
 const decimal = z.string().trim().regex(/^\d{1,6}(\.\d{1,4})?$/);
 const fieldKey = z.enum(FIELD_KEYS as [FieldKey, ...FieldKey[]]);
 const metal = z.enum(["GOLD", "SILVER"]);
+
+/** The app's item type rule (app/api/item-types/route.ts): at most 50 characters. Checked on the stored spelling. */
+export const MAX_TYPE_NAME = 50;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * An item type name as the owner wrote it: stored in its one spelling
+ * (typeName), 1 to 50 characters like the app's own rule, and no control
+ * characters (the app has no character rule; a NUL would fail in Postgres).
+ */
+export const typeNameSchema = z
+  .string()
+  .max(500)
+  .transform(typeName)
+  .pipe(
+    z
+      .string()
+      .min(1)
+      .max(MAX_TYPE_NAME)
+      .refine((name) => !CONTROL.test(name)),
+  );
 
 /** A map of per-subject answers; null removes the answer for that subject. */
 function answers<T extends z.ZodType>(value: T) {
@@ -104,7 +127,7 @@ export const AnswersPatchSchema = z.strictObject({
     .nullable()
     .optional(),
   metalByType: answers(metal).nullable().optional(),
-  itemTypes: answers(z.strictObject({ action: z.enum(["MAP", "CREATE"]), label: text(50) })).nullable().optional(),
+  itemTypes: answers(z.strictObject({ action: z.enum(["MAP", "CREATE"]), label: typeNameSchema })).nullable().optional(),
   duration: z.enum(["PERIODS", "DAYS", "MONTHS", "SKIP"]).nullable().optional(),
   groupItemRows: z.boolean().nullable().optional(),
   statusValues: answers(z.enum(["ACTIVE", "RELEASED", "SOLD"])).nullable().optional(),
@@ -174,11 +197,20 @@ export function withoutColumnValueAnswers(answersNow: Record<string, unknown>): 
 
 const rowRef = z.string().regex(/^(customer|pledge|item):\d{1,7}$/);
 
-/** `value: null` blanks the cell; `reset: true` removes the edit and goes back to the file's value. */
-export const RowEditSchema = z.union([
-  z.strictObject({ rowRef, field: fieldKey, value: z.string().max(500).nullable() }),
-  z.strictObject({ rowRef, field: fieldKey, reset: z.literal(true) }),
-]);
+/**
+ * `value: null` blanks the cell; `reset: true` removes the edit and goes back to the file's value.
+ * The item type is never typed on a row (owner decision D6): its value is a type from the shared
+ * list, chosen by name, and it cannot be blanked; `reset` goes back to the Item types step's choice.
+ */
+export const RowEditSchema = z
+  .union([
+    z.strictObject({ rowRef, field: fieldKey, value: z.string().max(500).nullable() }),
+    z.strictObject({ rowRef, field: fieldKey, reset: z.literal(true) }),
+  ])
+  .superRefine((body, ctx) => {
+    if (body.field !== "item.itemType" || !("value" in body)) return;
+    if (body.value === null || !typeNameSchema.safeParse(body.value).success) ctx.addIssue({ code: "custom", message: "Not an item type" });
+  });
 
 export const RowExcludeSchema = z.union([
   z.strictObject({ action: z.literal("exclude"), rowRef }),
@@ -207,6 +239,8 @@ export const ReadQuerySchema = z.strictObject({
   page: z.coerce.number().int().min(1).max(100_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(50),
   filter: z.enum(["all", "problems"]).default("all"),
+  /** "1": include the lines of the Item types step (left out otherwise: up to 2,000 of them). */
+  itemTypes: z.literal("1").optional(),
 });
 
 /** GET /api/import: one page of this shop's imports. */

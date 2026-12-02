@@ -173,9 +173,12 @@ export async function loadUndoInputs(userId: string) {
 /** What staging needs from the shop's own data: its item types and its customers that are not deleted. */
 export async function loadContext(userId: string): Promise<StageContext> {
   const [itemTypes, customers] = await Promise.all([
+    // Standard types first, then the oldest: when the shop's list writes a name twice, the
+    // same one is used every time (indexCatalogue), here and in the commit.
     prisma.pledgeItemType.findMany({
       where: { OR: [{ isDefault: true }, { userId }] },
       select: { id: true, label: true, isDefault: true },
+      orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }, { id: "asc" }],
     }),
     prisma.customer.findMany({ where: { userId, deletedAt: null }, select: { id: true, name: true, region: true } }),
   ]);

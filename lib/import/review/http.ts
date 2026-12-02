@@ -26,6 +26,9 @@ export class ImportHttpError extends Error {
 export const notFound = () => new ImportHttpError(404, "NOT_FOUND", "Not Found");
 export const badRequest = (code = "VALIDATION") => new ImportHttpError(400, code, "Invalid request");
 export const conflict = (code: string) => new ImportHttpError(409, code, "The import changed or is not in the right state");
+/** A type chosen on the Item types step or a row that is not in the shared list (deleted meanwhile, or never a type). */
+export const unknownItemType = () =>
+  new ImportHttpError(400, "UNKNOWN_ITEM_TYPE", "That item type is not in the list any more. Choose again.");
 
 /** Runs a route body; turns ImportHttpError into its response and anything else into a generic 500. */
 export async function respond(route: string, body: () => Promise<NextResponse>): Promise<NextResponse> {

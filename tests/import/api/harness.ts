@@ -108,6 +108,7 @@ export const api = {
 export const ROUTES_WITH_ID: [string, (id: string) => Promise<Reply>][] = [
   ["GET read", (id) => api.read(id, "?kind=CUSTOMER")],
   ["GET read excluded rows", (id) => api.read(id, "?kind=EXCLUDED")],
+  ["GET read item types", (id) => api.read(id, "?itemTypes=1")],
   ["GET samples", (id) => api.samples(id)],
   ["POST mapping (propose)", (id) => api.propose(id)],
   ["PUT mapping (confirm)", (id) => api.confirm(id, "ROW_PER_PLEDGE")],

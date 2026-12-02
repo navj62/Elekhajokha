@@ -14,6 +14,8 @@ import {
   type FileAnswers,
   type FileQuestion,
   type ImportBlockers,
+  type ItemTypeEntry,
+  type ItemTypeLine,
   type Notice,
   type RowChanges,
   type RowExclusion,
@@ -66,6 +68,14 @@ export type StagedSummary = {
   newItemTypes: string[];
   /** Sheet rows the owner excluded (whole rows and single items). */
   excludedRows: number;
+  /**
+   * The lines of the Item types step. Stored with the summary but sent only on
+   * request (`?itemTypes=1`): there can be 2,000. Missing on imports staged
+   * before the step existed, until their next change.
+   */
+  itemTypeLines?: ItemTypeLine[];
+  /** The shared item type list every dropdown reads (D3). Missing as above. */
+  itemTypeList?: ItemTypeEntry[];
 };
 
 /** The JSON kept in Import.staged. `stage` is null until the mapping is confirmed. */
@@ -82,6 +92,8 @@ export type StoredRowData = {
   notice?: string;
   /** UNPLACED_ITEM: the pledges the item can be placed into. */
   candidates?: { rowRef: string; customerRef: string }[];
+  /** ITEM / UNPLACED_ITEM: the owner chose the item's type on the row itself. */
+  ownType?: true;
 };
 
 export type StoredRow = {
@@ -144,7 +156,16 @@ export function summarize(result: StageResult, changes: readonly StoredChange[])
     blockers: getImportBlockers(result),
     newItemTypes: result.newItemTypes,
     excludedRows: changes.filter((change) => change.kind === "EXCLUDE").length,
+    itemTypeLines: result.itemTypeLines,
+    itemTypeList: result.itemTypeList,
   };
+}
+
+/** The summary as replies send it: everything but the Item types step's lines. */
+export function withoutLines(stage: StagedSummary): StagedSummary {
+  const rest = { ...stage };
+  delete rest.itemTypeLines;
+  return rest;
 }
 
 /** The staged entities as rows of import_rows. Items are rows of their own, linked by pledgeRef. */
@@ -186,7 +207,7 @@ export function flatten(result: StageResult): StoredRow[] {
         rowNumber: item.rowNumber,
         customerRef: pledge.customerRef,
         pledgeRef: pledge.pledgeRef,
-        data: { rowRef: item.rowRef, rowNumbers: [item.rowNumber], values: item.data },
+        data: { rowRef: item.rowRef, rowNumbers: [item.rowNumber], values: item.data, ...(item.ownType ? { ownType: true as const } : {}) },
         raw: item.raw,
         issues: item.issues,
         problemCount: item.issues.length,
@@ -199,7 +220,13 @@ export function flatten(result: StageResult): StoredRow[] {
       rowNumber: item.rowNumber,
       customerRef: null,
       pledgeRef: item.pledgeRef,
-      data: { rowRef: item.rowRef, rowNumbers: [item.rowNumber], values: item.data, candidates: item.candidates },
+      data: {
+        rowRef: item.rowRef,
+        rowNumbers: [item.rowNumber],
+        values: item.data,
+        candidates: item.candidates,
+        ...(item.ownType ? { ownType: true as const } : {}),
+      },
       raw: item.raw,
       issues: item.issues,
       problemCount: item.issues.length,

@@ -15,7 +15,8 @@ import type { CellValue } from "../parse";
 import type { StageContext, StageResult } from "../stage";
 import type { ChangeOps } from "./changes";
 import { applyOps } from "./changes";
-import { ImportHttpError, badRequest, conflict, notFound } from "./http";
+import { labelKey } from "../stage/itemType";
+import { ImportHttpError, badRequest, conflict, notFound, unknownItemType } from "./http";
 import {
   type ImportState,
   type MappingSourceName,
@@ -25,6 +26,7 @@ import {
   runStage,
   sourceMeta,
   summarize,
+  withoutLines,
 } from "./restage";
 import {
   type AnswersPatch,
@@ -137,6 +139,8 @@ async function stageAndSave(
   state: ImportState,
   context: StageContext,
   change: { ops?: ChangeOps; answers?: Record<string, unknown>; mapping?: { value: ColumnMapping; source: MappingSourceName } },
+  /** Refuses the change (throws) after seeing its result; nothing is saved then. */
+  check?: (result: StageResult) => void,
 ): Promise<StageResponse> {
   const next: ImportState = {
     ...state,
@@ -145,6 +149,7 @@ async function stageAndSave(
     changes: change.ops ? applyOps(state.changes, change.ops) : state.changes,
   };
   const result = runStage(next, context);
+  check?.(result);
   const stage = summarize(result, next.changes);
   const revision = await saveStage(state.userId, state.id, {
     revision: state.revision,
@@ -152,7 +157,8 @@ async function stageAndSave(
     rows: flatten(result),
     ...change,
   });
-  return { status: "IN_REVIEW", revision, ...stage };
+  // The Item types step's lines are read on their own (?itemTypes=1): up to 2,000 of them.
+  return { status: "IN_REVIEW", revision, ...withoutLines(stage) };
 }
 
 /**
@@ -195,7 +201,12 @@ export async function patchAnswers(userId: string, importId: string, patch: Answ
       throw badRequest("UNKNOWN_CUSTOMER");
     }
   }
-  return stageAndSave(state, context, { answers: mergeAnswers(state.answers, patch) });
+  // An existing type must be in the shared list as it is after this change (a new type of this patch counts).
+  const mapped = Object.values(patch.itemTypes ?? {}).flatMap((answer) => (answer?.action === "MAP" ? [labelKey(answer.label)] : []));
+  return stageAndSave(state, context, { answers: mergeAnswers(state.answers, patch) }, (result) => {
+    const known = new Set(result.itemTypeList.map((entry) => labelKey(entry.label)));
+    if (mapped.some((wanted) => !known.has(wanted))) throw unknownItemType();
+  });
 }
 
 /** A row change: `build` gets the current state and a fresh staging result of it, and returns the changes to store. */
@@ -281,10 +292,26 @@ export async function readSamples(userId: string, importId: string) {
 // ─── Read ────────────────────────────────────────────────────────────────────
 
 /** The import as the owner sees it. Headers and source metadata only: never the parsed table. */
+/**
+ * The stored summary with the Item types step's lines and shared list. An
+ * import staged before the step existed has neither until its next change:
+ * they are worked out from a fresh staging run here, read only (nothing is
+ * saved), so it opens on the step as it is (owner decision A2).
+ */
+async function withItemTypes(userId: string, importId: string, status: string, stage: StagedSummary | null): Promise<StagedSummary | null> {
+  if (stage === null || status !== "IN_REVIEW" || (stage.itemTypeLines !== undefined && stage.itemTypeList !== undefined)) return stage;
+  const state = await loadState(userId, importId);
+  if (!state || state.mapping === null) return stage;
+  const result = runStage(state, await loadContext(userId));
+  return { ...stage, itemTypeLines: result.itemTypeLines, itemTypeList: result.itemTypeList };
+}
+
 export async function readImport(userId: string, importId: string, query: z.infer<typeof ReadQuerySchema>) {
   const found = await loadImport(userId, importId);
   if (!found) throw notFound();
-  const staged = found.staged as StoredStaged | null;
+  const stored = found.staged as StoredStaged | null;
+  const stage = await withItemTypes(userId, importId, found.status, stored?.stage ?? null);
+  const staged: StoredStaged | null = stored === null ? null : { ...stored, stage: stage === null ? null : query.itemTypes === "1" ? stage : withoutLines(stage) };
   const body = {
     id: found.id,
     status: found.status,

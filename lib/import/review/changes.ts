@@ -12,7 +12,8 @@ import { normalizeMobile, splitNameAndMobile } from "../normalize/mobile";
 import { isEmptyCell } from "../normalize/result";
 import type { CellValue } from "../parse";
 import { type StageResult, type StagedItem, type StagedPledge, resolveColumns } from "../stage";
-import { conflict } from "./http";
+import { labelKey } from "../stage/itemType";
+import { conflict, unknownItemType } from "./http";
 import type { ImportState, StoredChange } from "./restage";
 import type { RowAnswerSchema, RowEditSchema, RowExcludeSchema, RowPlaceSchema } from "./schemas";
 
@@ -84,6 +85,11 @@ function editRows(state: ImportState, result: StageResult, rowRef: string, field
 
 export function editOps(state: ImportState, result: StageResult, body: z.infer<typeof RowEditSchema>): ChangeOps {
   const rows = editRows(state, result, body.rowRef, body.field);
+  // A row's item type is chosen from the shared list (owner decisions D3, D6), never typed.
+  if (body.field === "item.itemType" && "value" in body) {
+    const wanted = labelKey(body.value ?? "");
+    if (!result.itemTypeList.some((entry) => labelKey(entry.label) === wanted)) throw unknownItemType();
+  }
   // A new value makes an earlier answer about the old value meaningless.
   const remove: ChangeOps["remove"] = rows.map((rowNumber) => ({ rowNumber, kind: "ANSWER", field: body.field }));
   if ("reset" in body) {
