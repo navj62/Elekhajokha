@@ -18,8 +18,15 @@ import {
   typeKey,
   samePersonAddressSubject,
   samePersonRegionSubject,
+  type StageResult,
 } from "../../../lib/import/stage";
 import { CATALOGUE, FULL_HEADERS, FULL_MAPPING, fullRow, mapping, questionIds, stage, table } from "./helpers";
+
+/** The lines of the Item types step that still need a type or a metal, as the Item setup table listed them. */
+const openLines = (r: StageResult) =>
+  r.itemTypeLines
+    .filter((line) => line.needsType || line.needsMetal)
+    .map((line) => ({ key: line.key, text: line.cleaned, rowCount: line.rowCount, needsType: line.needsType, needsMetal: line.needsMetal }));
 
 describe("helpers", () => {
   it("fills vertical merged ranges down, and only those", () => {
@@ -255,9 +262,15 @@ describe("file-wide questions are asked once", () => {
     expect(questionIds(r)).toEqual(["REGION", "SINGLE_WEIGHT", "PURITY", "RATE_UNIT", "COMPOUNDING", "DURATION", "ITEM_SETUP"]);
     // The table is one step; its lines are the individual decisions.
     const setup = r.openQuestions.find((q) => q.id === "ITEM_SETUP");
-    expect(setup?.itemRows).toEqual([
+    expect(openLines(r)).toEqual([
       { key: "kandora", text: "Kandora", rowCount: 2, needsType: true, needsMetal: true },
       { key: "फेरवा", text: "फेरवा जोड़ी", rowCount: 1, needsType: true, needsMetal: false },
+    ]);
+    // Every text has a line; "gold ring" was matched automatically and is no decision.
+    expect(r.itemTypeLines.map((line) => [line.key, line.decided])).toEqual([
+      ["kandora", null],
+      ["फेरवा", null],
+      ["ring", "AUTO"],
     ]);
     expect(setup?.decisions).toBe(3);
     expect(r.counts).toMatchObject({ errors: 0, rowQuestions: 0, itemTypeDecisions: 2, fileQuestions: 7, steps: 7, decisions: 9 });
@@ -343,7 +356,8 @@ describe("file-wide questions are asked once", () => {
     expect(r.pledges.map((p) => p.items[0]?.data.purity)).toEqual(["70", "70", undefined, "75"]);
     expect(r.counts.errors).toBe(0);
     expect(questionIds(r)).toEqual(["ITEM_SETUP"]);
-    expect(r.openQuestions[0]).toMatchObject({ itemRows: [], purityRows: [{ itemType: "फेरवा", metal: "GOLD" }], decisions: 1 });
+    expect(r.openQuestions[0]).toMatchObject({ purityRows: [{ itemType: "फेरवा", metal: "GOLD" }], decisions: 1 });
+    expect(openLines(r)).toEqual([]);
   });
 
   it("the purity question lists the type and metal pairs it knows", () => {
@@ -358,15 +372,14 @@ describe("file-wide questions are asked once", () => {
 
   it("a known type with no metal is one line that asks only for the metal", () => {
     const r = stage(table(headers, [rows[0]?.map((v, c) => (c === 5 ? "Ring" : v)) ?? []]), m, { ...answers, metalByType: {} });
-    expect(r.openQuestions[0]?.itemRows).toEqual([{ key: "ring", text: "Ring", rowCount: 1, needsType: false, needsMetal: true }]);
+    expect(openLines(r)).toEqual([{ key: "ring", text: "Ring", rowCount: 1, needsType: false, needsMetal: true }]);
     expect(r.pledges[0]?.items[0]?.data.itemType).toBe("Ring");
   });
 
   it("a text with more words than a type is suggested, not matched", () => {
     const r = stage(table(headers, [rows[0]?.map((v, c) => (c === 5 ? "सोना लेडीज अंगूठी १" : v)) ?? []]), m, answers);
-    expect(r.openQuestions[0]?.itemRows).toEqual([
-      { key: "लेडीज ring", text: "लेडीज अंगूठी", rowCount: 1, needsType: true, suggestedType: "Ring", needsMetal: false },
-    ]);
+    expect(openLines(r)).toEqual([{ key: "लेडीज ring", text: "लेडीज अंगूठी", rowCount: 1, needsType: true, needsMetal: false }]);
+    expect(r.itemTypeLines[0]?.suggestedType).toBe("Ring");
   });
 
   it("tola weights are one question for the file", () => {

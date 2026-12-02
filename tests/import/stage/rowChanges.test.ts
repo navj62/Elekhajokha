@@ -44,7 +44,7 @@ describe("tops hint", () => {
     expect(suggestType("Tops", CATALOGUE)).toBe("Earrings");
     expect(suggestType("टॉप्स जोड़ी १", CATALOGUE)).toBe("Earrings");
     const r = run(table(FULL_HEADERS, [fullRow({ Item: "Tops" })]), perPledge);
-    const line = r.openQuestions.find((q) => q.id === "ITEM_SETUP")?.itemRows?.[0];
+    const line = r.itemTypeLines[0];
     expect(line).toMatchObject({ key: "tops", needsType: true, suggestedType: "Earrings" });
     // Not a match: the item has no type until the owner confirms.
     expect(r.pledges[0]?.items[0]?.data.itemType).toBeUndefined();

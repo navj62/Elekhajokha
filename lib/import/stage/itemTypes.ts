@@ -22,7 +22,7 @@
 
 import { cleanItemText, catalogueMatcher, labelKey, typeName } from "./itemType";
 import type { Run, TypeRequest } from "./run";
-import type { ItemSetupRow, ItemTypeEntry, ItemTypeLine } from "./types";
+import type { ItemTypeEntry, ItemTypeLine } from "./types";
 
 /** Error on a row whose own type is no longer in the shared list (deleted, or its line left the import). */
 export const OWN_TYPE_GONE = "This item type is not in the list any more. Choose another.";
@@ -34,8 +34,8 @@ export type SettledItemTypes = {
   list: ItemTypeEntry[];
   /** New types that at least one item uses, in the order items were built. */
   newItemTypes: string[];
-  /** The lines that still need a type or a metal, shaped as the Item setup table had them, in the order they first needed it. */
-  setupRows: ItemSetupRow[];
+  /** Rows still waiting for a type or a metal: what the Item types step's answers affect. */
+  openRows: number;
 };
 
 type LineState = {
@@ -115,8 +115,7 @@ export function settleItemTypes(run: Run): SettledItemTypes {
   }
 
   const used = new Map<string, string>();
-  const setupOrder: string[] = [];
-  const setupRows = new Map<string, ItemSetupRow>();
+  let openRows = 0;
   const put = (request: TypeRequest, message: string, field = "itemType") => {
     request.item.issues.splice(request.issueAt, 0, { rowRef: request.item.rowRef, field, kind: "error", message });
   };
@@ -172,18 +171,7 @@ export function settleItemTypes(run: Run): SettledItemTypes {
     const needsMetal = state !== undefined && metal === null && !request.metalFailed;
     if (state && needsMetal) state.needsMetal = true;
 
-    // The Item setup table as it was: one line per text, created when an item of it first needs something.
-    if (state && (waiting || needsMetal)) {
-      let row = setupRows.get(state.key);
-      if (!row) {
-        row = { key: state.key, text: cleanItemText(request.text), rowCount: 0, needsType: false, needsMetal: false };
-        setupRows.set(state.key, row);
-        setupOrder.push(state.key);
-      }
-      row.rowCount += 1;
-      if (waiting) row.needsType = true;
-      if (needsMetal) row.needsMetal = true;
-    }
+    if (state && (waiting || needsMetal)) openRows += 1;
 
     if (label !== null && metal !== null) {
       run.combos.set(`${labelKey(label)}|${metal}`, { itemType: label, metal });
@@ -201,18 +189,7 @@ export function settleItemTypes(run: Run): SettledItemTypes {
     .map((state) => toLine(state, sharing, index.duplicates))
     .sort((a, b) => (a.exampleRows[0] ?? 0) - (b.exampleRows[0] ?? 0));
 
-  for (const key of setupOrder) {
-    const row = setupRows.get(key);
-    const state = states.get(key);
-    if (row && state?.suggestedType !== undefined && row.needsType) row.suggestedType = state.suggestedType;
-  }
-
-  return {
-    lines,
-    list,
-    newItemTypes: [...used.values()],
-    setupRows: setupOrder.flatMap((key) => setupRows.get(key) ?? []),
-  };
+  return { lines, list, newItemTypes: [...used.values()], openRows };
 }
 
 /** Purity per type and metal (D4), once the type is known; a pair with no purity yet is one more line to answer. */

@@ -144,22 +144,6 @@ export type ItemTypeLine = {
 export type ItemTypeEntry = { label: string; source: "STANDARD" | "YOURS" | "NEW" };
 
 /**
- * One line of the "Item setup" table: an item text that needs a type and/or a metal.
- * Kept on the ITEM_SETUP question until the screens read `itemTypeLines`.
- */
-export type ItemSetupRow = {
-  /** Key for FileAnswers.itemTypes and FileAnswers.metalByType. */
-  key: string;
-  /** The item text, cleaned, as first written in the file. */
-  text: string;
-  rowCount: number;
-  needsType: boolean;
-  /** A catalogue type to pre-select; the owner confirms it. */
-  suggestedType?: string;
-  needsMetal: boolean;
-};
-
-/**
  * One line of the "Possible duplicate people" table. Two kinds of line:
  * the name appears in the file with different details (same person or
  * different people), or the name matches a customer the shop already has
@@ -197,9 +181,7 @@ export type FileQuestion = {
   subject?: string;
   /** PURITY only: the item type and metal pairs found in the file. */
   combos?: { itemType: string; metal: Metal }[];
-  /** ITEM_SETUP only: the item texts to set up. */
-  itemRows?: ItemSetupRow[];
-  /** ITEM_SETUP only, purity mode "per type": the type and metal pairs with no purity yet. */
+  /** ITEM_SETUP only, purity mode "per type": the type and metal pairs with no purity yet. (Its lines: StageResult.itemTypeLines.) */
   purityRows?: { itemType: string; metal: Metal }[];
   /** DUPLICATE_PEOPLE only. */
   peopleRows?: DuplicatePersonRow[];

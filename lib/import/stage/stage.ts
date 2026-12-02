@@ -10,8 +10,8 @@ import { fillDownMerges, resolveColumns, withoutEmptyColumns } from "./columns";
 import { EXISTING_OPTIONS, SAME_PERSON_OPTIONS, stageCustomers } from "./customers";
 import { type PledgeDraft, continuationRows, rowPledgeNumbers, stagePledges } from "./pledges";
 import { type Run, ask } from "./run";
-import { settleItemTypes } from "./itemTypes";
-import type { ItemSetupRow, Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge, StagedUnplacedItem } from "./types";
+import { type SettledItemTypes, settleItemTypes } from "./itemTypes";
+import type { Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge, StagedUnplacedItem } from "./types";
 import { validateCustomer, validateItem, validatePledge } from "./validate";
 import { LAYOUT_OPTIONS } from "./options";
 
@@ -27,22 +27,23 @@ function noticeMessage(notice: Notice): string {
 }
 
 /** Turns what the rows collected into the review tables and the counted questions. Each is one step. */
-function addTables(run: Run, itemRows: ItemSetupRow[]): void {
+function addTables(run: Run, itemTypes: SettledItemTypes): void {
   const purity = run.questions.get("PURITY");
   if (purity) purity.combos = [...run.combos.values()];
 
+  // The Item types step is one step while a line needs a type or a metal, or a type and metal pair a purity.
   const purityRows = [...run.purityNeeded.values()];
-  if (itemRows.length > 0 || purityRows.length > 0) {
+  const types = itemTypes.lines.filter((line) => line.needsType).length;
+  const metals = itemTypes.lines.filter((line) => line.needsMetal).length;
+  if (types + metals + purityRows.length > 0) {
     run.questions.set("ITEM_SETUP", {
       id: "ITEM_SETUP",
       kind: "ITEM_SETUP",
       field: "item.itemType",
       message: "Set up the items in this file: choose the item type and the metal where the file does not say.",
-      itemRows,
       ...(purityRows.length > 0 ? { purityRows } : {}),
-      rowCount: itemRows.reduce((sum, row) => sum + row.rowCount, 0),
-      decisions:
-        itemRows.reduce((sum, row) => sum + (row.needsType ? 1 : 0) + (row.needsMetal ? 1 : 0), 0) + purityRows.length,
+      rowCount: itemTypes.openRows,
+      decisions: types + metals + purityRows.length,
     });
   }
 
@@ -146,7 +147,7 @@ export function stageImport(input: StageInput): StageResult {
   for (const pledge of pledgeDrafts) validatePledge(pledge);
   for (const { item } of unplacedDrafts) validateItem(item);
 
-  addTables(run, itemTypes.setupRows);
+  addTables(run, itemTypes);
 
   const customers: StagedCustomer[] = staged.customers.map((customer) => ({
     rowRef: customer.rowRef,

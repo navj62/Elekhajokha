@@ -49,15 +49,17 @@ function fixtureAnswers(f: Loaded): FileAnswers {
     samePerson: {},
   };
   const open = run(f);
-  for (const question of open.openQuestions) {
-    for (const row of question.itemRows ?? []) {
-      if (row.needsMetal) (answers.metalByType ??= {})[row.key] = GOLD_WORDS.test(row.key + row.text) ? "GOLD" : "SILVER";
-      if (row.needsType) {
-        (answers.itemTypes ??= {})[row.key] = row.suggestedType
-          ? { action: "MAP", label: row.suggestedType }
-          : { action: "CREATE", label: row.text };
-      }
+  // The Item types step's lines that need something, answered as the owner could: the suggestion, else a new type
+  // named after the cleaned text (the name the step pre-fills).
+  for (const line of open.itemTypeLines) {
+    if (line.needsMetal) (answers.metalByType ??= {})[line.key] = GOLD_WORDS.test(line.key + line.cleaned) ? "GOLD" : "SILVER";
+    if (line.needsType) {
+      (answers.itemTypes ??= {})[line.key] = line.suggestedType
+        ? { action: "MAP", label: line.suggestedType }
+        : { action: "CREATE", label: line.cleaned };
     }
+  }
+  for (const question of open.openQuestions) {
     for (const row of question.peopleRows ?? []) (answers.samePerson ??= {})[row.subject] = true;
   }
   return answers;
@@ -97,11 +99,11 @@ describe("1_php_ledger_export.csv", () => {
       ["DUPLICATE_PEOPLE", 12],
     ]);
     expect(r.counts).toMatchObject({ itemTypeDecisions: 8, rowQuestions: 0, notices: 1 });
-    const setup = r.openQuestions.find((q) => q.id === "ITEM_SETUP")?.itemRows ?? [];
+    const setup = r.itemTypeLines.filter((line) => line.needsType || line.needsMetal);
     expect(setup).toHaveLength(10);
-    expect(setup.filter((row) => row.needsType)).toHaveLength(8);
-    expect(setup.filter((row) => row.needsMetal)).toHaveLength(6);
-    expect(setup.find((row) => row.suggestedType === "Ring")?.text).toBe("लेडीज अंगूठी");
+    expect(setup.filter((line) => line.needsType)).toHaveLength(8);
+    expect(setup.filter((line) => line.needsMetal)).toHaveLength(6);
+    expect(setup.find((line) => line.suggestedType === "Ring")?.cleaned).toBe("लेडीज अंगूठी");
   });
 
   it("the errors are the ones in the file", () => {
