@@ -13,7 +13,6 @@ import type {
   DuplicatePersonRow,
   FileAnswers,
   FileQuestion,
-  ItemSetupRow,
   Metal,
   Notice,
   RowChanges,
@@ -33,14 +32,40 @@ export type Run = {
   notices: Map<string, Notice>;
   /** Item type and metal pairs seen, for the purity table question. */
   combos: Map<string, { itemType: string; metal: Metal }>;
-  /** Lines of the "Item setup" table, by item key. */
-  itemSetup: Map<string, ItemSetupRow>;
+  /** What each item built so far needs from the Item types step, in the order the items were built. */
+  typeRequests: TypeRequest[];
   /** Type and metal pairs the purity table has no value for yet. */
   purityNeeded: Map<string, { itemType: string; metal: Metal }>;
   /** Lines of the "Possible duplicate people" table, by subject. */
   duplicates: Map<string, DuplicatePersonRow>;
-  /** Custom item types the owner approved creating: label key (NFC, lower case, single spaces) -> label as first written. */
-  newItemTypes: Map<string, string>;
+};
+
+/**
+ * What one item needs from the Item types step. Recorded when the item is
+ * built and settled once every item is (lib/import/stage/itemTypes.ts), because
+ * a line's type can be a new type another line names.
+ */
+export type TypeRequest = {
+  item: Draft & { rowRef: string; rowNumber: number; ownType?: true };
+  /** typeKey of the item text as the file has it; "" when the text has no type words. */
+  key: string;
+  /** The text has a line on the step (it has type words and is not several items in one cell). */
+  inLine: boolean;
+  /** The item text as the file has it, cleaned of unusual spaces; "" when blank. */
+  text: string;
+  /** The type the owner chose on the row itself (an edit of item.itemType), or null. */
+  ownChoice: string | null;
+  /** The file's text could not be read (lost in export): reported unless the row has its own type. */
+  textIssue: ImportIssue | null;
+  /** The item name comes from the same cell as the type and has no value of its own. */
+  nameFromText: boolean;
+  metal: Metal | null;
+  /** The metal cell holds something that is not a metal (already an error on the row). */
+  metalFailed: boolean;
+  /** Purity comes from the table per type and metal: looked up once the type is known. */
+  purityTable: boolean;
+  /** Where in the item's issues a type problem goes (the file text's own problem always goes first). */
+  issueAt: number;
 };
 
 export function has(run: Run, key: FieldKey): boolean {

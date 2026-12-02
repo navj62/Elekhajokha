@@ -10,15 +10,21 @@ import { normalizePurity } from "../normalize/purity";
 import { cleanText, isEmptyCell, isIssue, questionIssue, toAsciiDigits } from "../normalize/result";
 import { normalizeText } from "../normalize/text";
 import { type WeightUnit, detectWeightUnitFromHeader, normalizeWeight } from "../normalize/weight";
+import type { FieldKey } from "../ai/fields";
 import type { CellValue, TableRow } from "../parse";
 import { PLAUSIBLE_GOLD_ITEM_MAX_GRAMS } from "../targetSchema";
 import type { ImportIssue } from "../types";
-import { cleanItemText, findLabel, labelKey, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey, typeName } from "./itemType";
+import { looksLikeSeveralItems, typeKey, typeName } from "./itemType";
 import { detectMetal } from "./metal";
-import { type Draft, type Run, ask, cell, edited, fileCell, has, hasFor, header, newDraft, note, rowAnswer, take } from "./run";
-import { type ItemSetupRow, type Metal, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "./types";
+import { type Draft, type Run, type TypeRequest, ask, cell, edited, fileCell, has, hasFor, header, newDraft, note, rowAnswer, take } from "./run";
+import { type Metal, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "./types";
 
-export type ItemDraft = Draft & { rowRef: string; rowNumber: number };
+export type ItemDraft = Draft & {
+  rowRef: string;
+  rowNumber: number;
+  /** The owner chose this item's type on the row itself (set when the types are settled). */
+  ownType?: true;
+};
 
 import { HEAVY_GOLD_OPTIONS, PURITY_OPTIONS, SINGLE_WEIGHT_OPTIONS, TOLA_OPTIONS, WEIGHT_UNIT_OPTIONS } from "./options";
 
@@ -28,16 +34,6 @@ const UNKNOWN_UNIT = /^Unknown weight unit "(.*)"/;
 const TOLA = /^This weight is in tola/;
 
 const NUMBER_TOKEN = /\d[\d,]*(?:\.\d+)?|\.\d+/;
-
-/** The line of the "Item setup" table for an item text; created on first use. */
-function setupRow(run: Run, key: string, text: string): ItemSetupRow {
-  let row = run.itemSetup.get(key);
-  if (!row) {
-    row = { key, text: cleanItemText(text), rowCount: 0, needsType: false, needsMetal: false };
-    run.itemSetup.set(key, row);
-  }
-  return row;
-}
 
 /** Metal from the metal column or, failing that, from the words of the item text. */
 function detectedMetal(run: Run, item: ItemDraft, row: TableRow, text: string): { metal: Metal | null; failed: boolean } {
@@ -51,64 +47,70 @@ function detectedMetal(run: Run, item: ItemDraft, row: TableRow, text: string): 
 }
 
 /**
- * Item type and metal for one item. What the file does not settle goes into
- * the Item setup table: one line per distinct item text, however many rows.
+ * The item's description: its text, name and metal, and what it needs from the
+ * Item types step. The text comes from the file (the type column, else the
+ * name column: one column feeds both), so a row always belongs to the line of
+ * its file text. The owner's row changes are separate: an edit of
+ * item.itemType is the row's own type (chosen from the shared list), an edit
+ * of item.itemName is the item's name. The type itself is settled once every
+ * item is built (itemTypes.ts); the item name is never changed by it (owner
+ * decision A10).
  */
-function readTypeAndMetal(
-  run: Run,
-  item: ItemDraft,
-  row: TableRow,
-  typeText: string,
-  fullText: string,
-): { label: string | null; metal: Metal | null } {
-  const key = typeKey(typeText);
-  const several = typeText !== "" && looksLikeSeveralItems(typeText);
+function readDescription(run: Run, item: ItemDraft, row: TableRow): TypeRequest {
+  const typeCol: FieldKey | null = has(run, "item.itemType") ? "item.itemType" : has(run, "item.itemName") ? "item.itemName" : null;
+  const nameCol: FieldKey | null = has(run, "item.itemName") ? "item.itemName" : typeCol;
+  item.raw.itemType = typeCol === null ? null : fileCell(run, row, typeCol);
+  if (nameCol !== null && nameCol !== typeCol) item.raw.itemName = fileCell(run, row, nameCol);
+
+  const typeText = normalizeText(typeCol === null ? null : fileCell(run, row, typeCol), { rowRef: item.rowRef, field: "itemType" });
+  const textIssue = isIssue(typeText) ? typeText : null;
+  const text = isIssue(typeText) || typeText.value === null ? "" : typeText.value;
+
+  const nameCtx = { rowRef: item.rowRef, field: "itemName" };
+  let fullText = text;
+  let nameFromText = false;
+  if (edited(run, row, "item.itemName")) {
+    const name = take(item, "itemName", normalizeText(cell(run, row, "item.itemName"), nameCtx));
+    if (name !== null) fullText = `${text} ${name}`.trim();
+  } else if (nameCol !== null && nameCol !== typeCol) {
+    const name = take(item, "itemName", normalizeText(fileCell(run, row, nameCol), nameCtx));
+    if (name !== null) fullText = `${text} ${name}`.trim();
+  } else if (nameCol !== null) {
+    nameFromText = true;
+    if (text !== "") item.data.itemName = text;
+  }
+
+  const own = edited(run, row, "item.itemType") ? cell(run, row, "item.itemType") : null;
+  const ownChoice = typeof own === "string" && typeName(own) !== "" ? typeName(own) : null;
+
+  const key = text === "" ? "" : typeKey(text);
+  const several = text !== "" && looksLikeSeveralItems(text);
   if (several) note(run, "SEVERAL_ITEMS", item.rowNumber);
-  // A text that is several items, or has no type words, is fixed on its row, not in the table.
-  const inTable = key !== "" && !several;
+  // A text that is several items, or has no type words, is fixed on its row, not on the step.
+  const inLine = key !== "" && !several;
 
   const found = detectedMetal(run, item, row, fullText);
   let metal = found.metal;
-  if (metal === null && !found.failed && inTable) metal = run.answers.metalByType?.[key] ?? null;
-
-  let label = typeText === "" ? null : matchCatalogue(typeText, run.context.itemTypes, metal);
-  if (label === null && inTable) {
-    const answer = run.answers.itemTypes?.[key];
-    if (answer?.action === "MAP") label = findLabel(answer.label, run.context.itemTypes);
-    else if (answer?.action === "CREATE" && typeName(answer.label) !== "") {
-      const created = typeName(answer.label);
-      label = findLabel(created, run.context.itemTypes);
-      if (label === null) {
-        // One new type per name, whatever its case, spacing or Unicode form: labelled as first written.
-        const key = labelKey(created);
-        label = run.newItemTypes.get(key) ?? created;
-        run.newItemTypes.set(key, label);
-      }
-    }
-  }
-
-  const needsType = label === null && typeText !== "";
-  const needsMetal = metal === null && !found.failed;
-  if (inTable && (needsType || needsMetal)) {
-    const line = setupRow(run, key, typeText);
-    line.rowCount += 1;
-    if (needsType) {
-      line.needsType = true;
-      const suggestion = suggestType(typeText, run.context.itemTypes, metal);
-      if (suggestion !== null && line.suggestedType === undefined) line.suggestedType = suggestion;
-      item.pending.add("itemType");
-    }
-    if (needsMetal) {
-      line.needsMetal = true;
-      item.pending.add("metalType");
-    }
-  } else if (needsType) {
-    item.issues.push({ rowRef: item.rowRef, field: "itemType", kind: "error", message: "Choose the item type" });
-  }
-
-  if (label !== null) item.data.itemType = label;
+  if (metal === null && !found.failed && inLine) metal = run.answers.metalByType?.[key] ?? null;
+  if (metal === null && !found.failed && inLine) item.pending.add("metalType");
   if (metal !== null) item.data.metalType = metal;
-  return { label, metal };
+
+  const request: TypeRequest = {
+    item,
+    key,
+    inLine,
+    text,
+    ownChoice,
+    textIssue,
+    nameFromText: nameFromText && !edited(run, row, "item.itemName"),
+    metal,
+    metalFailed: found.failed,
+    purityTable: false,
+    // A type problem goes after the metal problem and before the weight problems, as it always has.
+    issueAt: item.issues.length,
+  };
+  run.typeRequests.push(request);
+  return request;
 }
 
 /** number of tola x grams per tola, rounded to 3 decimals. */
@@ -209,7 +211,8 @@ function readWeights(run: Run, item: ItemDraft, row: TableRow): void {
   }
 }
 
-function readPurity(run: Run, item: ItemDraft, row: TableRow, type: { label: string | null }, metal: Metal | null): void {
+function readPurity(run: Run, item: ItemDraft, row: TableRow, request: TypeRequest): void {
+  const { metal } = request;
   if (hasFor(run, row, "item.purity")) {
     if (has(run, "item.purity")) item.raw.purity = fileCell(run, row, "item.purity");
     // The owner's answer to "karat, fineness or percent?" on this row.
@@ -230,9 +233,8 @@ function readPurity(run: Run, item: ItemDraft, row: TableRow, type: { label: str
     });
     return;
   }
-  // Without a metal (or, for the table, a type) there is nothing to look up yet:
-  // the metal or type problem is the one reported.
-  if (metal === null || (answer.mode === "TABLE" && type.label === null)) {
+  // Without a metal there is nothing to look up yet: the metal problem is the one reported.
+  if (metal === null) {
     item.pending.add("purity");
     return;
   }
@@ -240,50 +242,19 @@ function readPurity(run: Run, item: ItemDraft, row: TableRow, type: { label: str
     item.data.purity = metal === "GOLD" ? answer.gold : answer.silver;
     return;
   }
-  const wanted = labelKey(type.label ?? "");
-  const found = answer.rows.find((entry) => labelKey(entry.itemType) === wanted && entry.metal === metal);
-  if (found) {
-    item.data.purity = found.purity;
-    return;
-  }
-  // No purity for this type and metal yet: one more line in the Item setup table.
+  // Per type and metal: looked up once the type is settled (itemTypes.ts).
   item.pending.add("purity");
-  run.purityNeeded.set(`${wanted}|${metal}`, { itemType: type.label ?? "", metal });
+  request.purityTable = true;
 }
 
 /** Builds the item written on one row. */
 export function buildItem(run: Run, row: TableRow): ItemDraft {
   const item: ItemDraft = { ...newDraft(), rowRef: `item:${row.rowNumber}`, rowNumber: row.rowNumber };
 
-  // If only one of itemType / itemName is mapped, that column feeds both.
-  const typeSource = hasFor(run, row, "item.itemType") ? "item.itemType" : "item.itemName";
-  const nameSource = hasFor(run, row, "item.itemName") ? "item.itemName" : "item.itemType";
-  item.raw.itemType = fileCell(run, row, typeSource);
-  if (nameSource !== typeSource) item.raw.itemName = fileCell(run, row, nameSource);
-
-  const typeText = normalizeText(cell(run, row, typeSource), { rowRef: item.rowRef, field: "itemType" });
-  let text = "";
-  if (isIssue(typeText)) item.issues.push(typeText);
-  else if (typeText.value !== null) text = typeText.value;
-
-  let fullText = text;
-  if (nameSource === typeSource) {
-    if (text !== "") item.data.itemName = text;
-  } else {
-    const name = take(item, "itemName", normalizeText(cell(run, row, nameSource), { rowRef: item.rowRef, field: "itemName" }));
-    if (name !== null) fullText = `${text} ${name}`.trim();
-  }
-
-  const type = isIssue(typeText)
-    ? { label: null, metal: detectedMetal(run, item, row, fullText).metal }
-    : readTypeAndMetal(run, item, row, text, fullText);
-  const metal = type.metal;
-  if (metal !== null) item.data.metalType = metal;
-  if (type.label !== null && metal !== null) {
-    run.combos.set(`${labelKey(type.label)}|${metal}`, { itemType: type.label, metal });
-  }
+  const request = readDescription(run, item, row);
+  const { metal } = request;
   readWeights(run, item, row);
-  readPurity(run, item, row, type, metal);
+  readPurity(run, item, row, request);
 
   const quantity = cell(run, row, "item.quantity");
   if (!isEmptyCell(quantity)) {

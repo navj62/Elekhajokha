@@ -54,7 +54,10 @@ describe("indexCatalogue: one type per name, chosen the same way every time", ()
   });
 });
 
-it("the commit has no label comparison of its own", () => {
-  const source = readFileSync(path.resolve(__dirname, "../../lib/import/commit/store.ts"), "utf8");
-  expect(source).not.toMatch(/label[^\n]*\.toLowerCase\(\)|toLowerCase\(\)[^\n]*label/);
-});
+it.each(["lib/import/commit/store.ts", "lib/import/stage/itemTypes.ts", "lib/import/stage/items.ts"])(
+  "%s has no label comparison of its own",
+  (file) => {
+    const source = readFileSync(path.resolve(__dirname, "../..", file), "utf8");
+    expect(source).not.toMatch(/(label|name)[^\n]*\.toLowerCase\(\)|toLowerCase\(\)[^\n]*(label|name)/i);
+  },
+);

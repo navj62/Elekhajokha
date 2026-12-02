@@ -96,7 +96,57 @@ export type FileQuestionKind =
   | "GROUP_ITEMS"
   | "STATUS_VALUE";
 
-/** One line of the "Item setup" table: an item text that needs a type and/or a metal. */
+/**
+ * One line of the Item types step: one distinct item text of the file (by
+ * typeKey: spelling variants, metal words, numbers and pair words fold into
+ * one line), whether or not it still needs a decision.
+ */
+export type ItemTypeLine = {
+  /** typeKey of the text; the key of FileAnswers.itemTypes and FileAnswers.metalByType. */
+  key: string;
+  /** The text as first written in the file (first sheet row of the line). */
+  text: string;
+  /** The text cleaned (metal words, numbers and bracket codes removed): the name a new type starts from. */
+  cleaned: string;
+  /** Other spellings of the text that fold into this line. */
+  otherSpellings: number;
+  /** Item rows of the line (rows excluded from the import are not counted). */
+  rowCount: number;
+  /** The first sheet rows of the line, at most 3. */
+  exampleRows: number[];
+  /**
+   * How the line's type is set: by the owner (existing type `MAP` or new type
+   * `CREATE`), matched automatically (`AUTO`), or not yet (null).
+   */
+  decided: "MAP" | "CREATE" | "AUTO" | null;
+  /** The type the line's rows get; AUTO: every type matched (one per metal when the shop has e.g. Gold Chain and Silver Chain). */
+  labels: string[];
+  /** CREATE: the name as the owner wrote it (stored spelling). */
+  name?: string;
+  /** CREATE whose name is a type the shop already has: that type, in the shop's spelling. */
+  joins?: { label: string; source: "STANDARD" | "YOURS" };
+  /** CREATE of a new type: how many other lines create the same type. */
+  sharedWith?: number;
+  /** The shop's list writes the line's type more than once; `labels` holds the one used. */
+  duplicateInCatalogue?: boolean;
+  /** Rows of the line still waiting for a type (not counting rows with their own type). */
+  needsType: boolean;
+  needsMetal: boolean;
+  /** A catalogue type to pre-select, only while the line needs a type; the owner confirms it. */
+  suggestedType?: string;
+  /** Catalogue types that fit the text equally (owner decision A7): the owner chooses. */
+  tie?: string[];
+  /** Rows of the line whose type was chosen on the row itself (owner decision A1: they keep it). */
+  ownChoices: number;
+};
+
+/** One entry of the shared item type list every dropdown reads (D3): the shop's types plus this import's new ones. */
+export type ItemTypeEntry = { label: string; source: "STANDARD" | "YOURS" | "NEW" };
+
+/**
+ * One line of the "Item setup" table: an item text that needs a type and/or a metal.
+ * Kept on the ITEM_SETUP question until the screens read `itemTypeLines`.
+ */
 export type ItemSetupRow = {
   /** Key for FileAnswers.itemTypes and FileAnswers.metalByType. */
   key: string;
@@ -185,6 +235,8 @@ export type StagedItem = {
   data: Record<string, unknown>;
   raw: Record<string, CellValue>;
   issues: ImportIssue[];
+  /** The owner chose this item's type on the row itself (it keeps it when its line changes). */
+  ownType?: true;
 };
 
 /**
@@ -204,6 +256,8 @@ export type StagedUnplacedItem = {
   issues: ImportIssue[];
   /** The pledges that carry this pledge number: the owner places the item into one of them. */
   candidates: { rowRef: string; customerRef: string }[];
+  /** The owner chose this item's type on the row itself. */
+  ownType?: true;
 };
 
 export type StagedPledge = {
@@ -251,8 +305,12 @@ export type StageResult = {
   pledges: StagedPledge[];
   /** Items that belong to no pledge yet: each carries "Pledge number X belongs to two customers...". */
   unplacedItems: StagedUnplacedItem[];
-  /** Custom item types the owner approved; created at commit. */
+  /** Custom item types the owner approved that at least one item uses; created at commit. */
   newItemTypes: string[];
+  /** Every distinct item text of the file: the lines of the Item types step, in sheet order. */
+  itemTypeLines: ItemTypeLine[];
+  /** The one list every item type dropdown reads (D3): the shop's types, then this import's new ones. */
+  itemTypeList: ItemTypeEntry[];
   openQuestions: FileQuestion[];
   notices: Notice[];
   counts: StageCounts;

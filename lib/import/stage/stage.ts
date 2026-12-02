@@ -10,7 +10,8 @@ import { fillDownMerges, resolveColumns, withoutEmptyColumns } from "./columns";
 import { EXISTING_OPTIONS, SAME_PERSON_OPTIONS, stageCustomers } from "./customers";
 import { type PledgeDraft, continuationRows, rowPledgeNumbers, stagePledges } from "./pledges";
 import { type Run, ask } from "./run";
-import type { Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge, StagedUnplacedItem } from "./types";
+import { settleItemTypes } from "./itemTypes";
+import type { ItemSetupRow, Notice, StageInput, StageLayout, StageResult, StagedCustomer, StagedPledge, StagedUnplacedItem } from "./types";
 import { validateCustomer, validateItem, validatePledge } from "./validate";
 import { LAYOUT_OPTIONS } from "./options";
 
@@ -26,11 +27,10 @@ function noticeMessage(notice: Notice): string {
 }
 
 /** Turns what the rows collected into the review tables and the counted questions. Each is one step. */
-function addTables(run: Run): void {
+function addTables(run: Run, itemRows: ItemSetupRow[]): void {
   const purity = run.questions.get("PURITY");
   if (purity) purity.combos = [...run.combos.values()];
 
-  const itemRows = [...run.itemSetup.values()];
   const purityRows = [...run.purityNeeded.values()];
   if (itemRows.length > 0 || purityRows.length > 0) {
     run.questions.set("ITEM_SETUP", {
@@ -87,6 +87,7 @@ function toStagedPledge(pledge: PledgeDraft): StagedPledge {
       data: item.data,
       raw: item.raw,
       issues: item.issues,
+      ...(item.ownType ? { ownType: true as const } : {}),
     })),
     issues: pledge.issues,
   };
@@ -106,10 +107,9 @@ export function stageImport(input: StageInput): StageResult {
     questions: new Map(),
     notices: new Map(),
     combos: new Map(),
-    itemSetup: new Map(),
+    typeRequests: [],
     purityNeeded: new Map(),
     duplicates: new Map(),
-    newItemTypes: new Map(),
   };
 
   let layout: StageLayout | "UNSURE" = mapping.layout;
@@ -139,11 +139,14 @@ export function stageImport(input: StageInput): StageResult {
       ? { pledges: [], unplaced: [] }
       : stagePledges(run, effective, staged.customerByRow, continuation, staged.openLines);
 
+  // Every item is built: settle the item types (a line's type can be a new type another line names).
+  const itemTypes = settleItemTypes(run);
+
   for (const customer of staged.customers) validateCustomer(customer);
   for (const pledge of pledgeDrafts) validatePledge(pledge);
   for (const { item } of unplacedDrafts) validateItem(item);
 
-  addTables(run);
+  addTables(run, itemTypes.setupRows);
 
   const customers: StagedCustomer[] = staged.customers.map((customer) => ({
     rowRef: customer.rowRef,
@@ -164,6 +167,7 @@ export function stageImport(input: StageInput): StageResult {
     raw: item.raw,
     issues: item.issues,
     candidates,
+    ...(item.ownType ? { ownType: true as const } : {}),
   }));
   const openQuestions = [...run.questions.values()];
   const notices = [...run.notices.values()].map((notice) => ({ ...notice, message: noticeMessage(notice) }));
@@ -181,7 +185,9 @@ export function stageImport(input: StageInput): StageResult {
     customers,
     pledges,
     unplacedItems,
-    newItemTypes: [...run.newItemTypes.values()],
+    newItemTypes: itemTypes.newItemTypes,
+    itemTypeLines: itemTypes.lines,
+    itemTypeList: itemTypes.list,
     openQuestions,
     notices,
     counts: {
@@ -193,7 +199,7 @@ export function stageImport(input: StageInput): StageResult {
       unplacedItems: unplacedItems.length,
       errors: issues.filter((issue) => issue.kind === "error").length,
       fileQuestions: openQuestions.length,
-      itemTypeDecisions: [...run.itemSetup.values()].filter((row) => row.needsType).length,
+      itemTypeDecisions: itemTypes.lines.filter((line) => line.needsType).length,
       rowQuestions,
       needsCheck: issues.filter((issue) => issue.kind === "check").length,
       steps: openQuestions.length + rowQuestions,

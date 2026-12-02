@@ -198,15 +198,39 @@ export function catalogueMatch(
   catalogue: readonly CatalogueItemType[],
   metal: Metal | null = null,
 ): CatalogueMatch {
-  const key = typeKey(text);
-  if (key === "") return null;
-  return pickLabel(
-    indexCatalogue(catalogue)
-      .types.filter((type) => typeKey(type.label) === key)
-      .map((type) => type.label),
-    metal,
-    text,
-  );
+  return catalogueMatcher(catalogue).match(text, metal);
+}
+
+/**
+ * catalogueMatch and suggestType for many texts against one catalogue: the
+ * catalogue is indexed once. The only implementation of both.
+ */
+export function catalogueMatcher(catalogue: readonly CatalogueItemType[]) {
+  const index = indexCatalogue(catalogue);
+  const byTypeKey = new Map<string, string[]>();
+  for (const type of index.types) {
+    const key = typeKey(type.label);
+    if (key !== "") byTypeKey.set(key, [...(byTypeKey.get(key) ?? []), type.label]);
+  }
+  return {
+    index,
+    match(text: string, metal: Metal | null = null): CatalogueMatch {
+      const key = typeKey(text);
+      return key === "" ? null : pickLabel(byTypeKey.get(key) ?? [], metal, text);
+    },
+    suggest(text: string, metal: Metal | null = null): string | null {
+      const words = new Set(typeWords(text));
+      for (const word of [...words]) {
+        const hint = SUGGESTED_AS[word];
+        if (hint !== undefined) words.add(hint);
+      }
+      // Only one-word types: a word of the text names them.
+      const named = [...words].filter((word) => byTypeKey.has(word));
+      if (named.length !== 1) return null;
+      const match = pickLabel(byTypeKey.get(named[0] as string) ?? [], metal, text);
+      return match !== null && "label" in match ? match.label : null;
+    },
+  };
 }
 
 /** The catalogue label for an item text, or null (no match, or a tie). */
@@ -230,19 +254,5 @@ export function suggestType(
   catalogue: readonly CatalogueItemType[],
   metal: Metal | null = null,
 ): string | null {
-  const words = new Set(typeWords(text));
-  for (const word of [...words]) {
-    const hint = SUGGESTED_AS[word];
-    if (hint !== undefined) words.add(hint);
-  }
-  const byKey = new Map<string, string[]>();
-  for (const type of indexCatalogue(catalogue).types) {
-    const key = typeKey(type.label);
-    if (key === "" || key.includes(" ") || !words.has(key)) continue;
-    byKey.set(key, [...(byKey.get(key) ?? []), type.label]);
-  }
-  if (byKey.size !== 1) return null;
-  const [labels] = [...byKey.values()];
-  const match = labels ? pickLabel(labels, metal, text) : null;
-  return match !== null && "label" in match ? match.label : null;
+  return catalogueMatcher(catalogue).suggest(text, metal);
 }

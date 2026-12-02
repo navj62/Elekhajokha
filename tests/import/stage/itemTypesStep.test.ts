@@ -1,0 +1,297 @@
+// The Item types step (owner decisions D1-D6, A1-A12, 2026-12-02), in staging:
+// one line per distinct item text, the shared type list, joining by name, the
+// row's own type winning over its line, purity per type and metal, and what
+// blocks. Pure: no database.
+
+import { describe, expect, it } from "vitest";
+import type { FieldKey } from "../../../lib/import/ai/fields";
+import type { CellValue, Table } from "../../../lib/import/parse";
+import {
+  type CatalogueItemType,
+  type FileAnswers,
+  type RowChanges,
+  type StageResult,
+  getImportBlockers,
+  stageImport,
+} from "../../../lib/import/stage";
+import { OWN_TYPE_GONE } from "../../../lib/import/stage/itemTypes";
+import { CATALOGUE, FULL_HEADERS, FULL_MAPPING, NOW, fullRow, mapping, table } from "./helpers";
+
+const perPledge = mapping("ROW_PER_PLEDGE", FULL_MAPPING);
+const noPurity = mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "item.purity": null });
+
+function run(
+  t: Table,
+  answers: FileAnswers = {},
+  changes: RowChanges = {},
+  itemTypes: CatalogueItemType[] = CATALOGUE,
+  m = perPledge,
+): StageResult {
+  return stageImport({ table: t, merges: [], mapping: m, answers, context: { itemTypes, existingCustomers: [] }, rowChanges: changes, now: NOW });
+}
+
+/** One pledge per row, each with its own number, holding the given item texts. */
+const items = (...texts: CellValue[]): Table => table(FULL_HEADERS, texts.map((Item, i) => fullRow({ No: `P-${i}`, Item })));
+const ownType = (byRow: Record<number, string | null>): RowChanges => ({
+  overrides: new Map(Object.entries(byRow).map(([row, value]) => [Number(row), { "item.itemType": value } as Partial<Record<FieldKey, CellValue>>])),
+});
+const itemsOf = (r: StageResult) => r.pledges.flatMap((p) => p.items);
+const lineOf = (r: StageResult, key: string) => r.itemTypeLines.find((line) => line.key === key);
+const itemSetup = (r: StageResult) => r.openQuestions.find((q) => q.id === "ITEM_SETUP");
+const withCustom = (...labels: string[]): CatalogueItemType[] => [...CATALOGUE, ...labels.map((label, i) => ({ id: `c${i}`, label, isDefault: false }))];
+
+describe("lines: every distinct item text, in sheet order (D1, A3, A4, A9)", () => {
+  it("auto-matched texts have a line too, decided, and are not decisions", () => {
+    const r = run(items("Kamarbandh", "Chain", "चांदी चैन १", "Payel", "gold chain 2"));
+    expect(r.itemTypeLines.map((line) => [line.key, line.decided, line.labels, line.needsType])).toEqual([
+      ["kamarbandh", null, [], true],
+      ["chain", "AUTO", ["Chain"], false],
+      ["anklet", "AUTO", ["Anklet"], false],
+    ]);
+    expect(itemSetup(r)?.decisions).toBe(1);
+    expect(r.counts.itemTypeDecisions).toBe(1);
+  });
+
+  it("a line shows its text as first written, the cleaned name, its spellings, rows and up to 3 example rows", () => {
+    const r = run(items("Sone ki chain 2 tola", "sone ki chain 3 tola", "Sone ki chain 2 tola", "SONE KI CHAIN", "Ring"));
+    expect(lineOf(r, "ki chain tola")).toMatchObject({
+      text: "Sone ki chain 2 tola",
+      cleaned: "ki chain tola",
+      otherSpellings: 1,
+      rowCount: 3,
+      exampleRows: [2, 3, 4],
+    });
+    expect(lineOf(r, "ki chain")).toMatchObject({ text: "SONE KI CHAIN", rowCount: 1, exampleRows: [5] });
+  });
+
+  it("an open line keeps its suggestion (tops → Earrings), never applied without an answer", () => {
+    const r = run(items("Tops jodi"));
+    expect(lineOf(r, "tops")).toMatchObject({ decided: null, needsType: true, suggestedType: "Earrings" });
+    expect(itemsOf(r)[0]?.data.itemType).toBeUndefined();
+    expect(getImportBlockers(r).blocked).toBe(true);
+  });
+
+  it("customers only: no lines, no Item setup step", () => {
+    const r = run(items("Kamarbandh"), {}, {}, CATALOGUE, mapping("CUSTOMERS_ONLY", FULL_MAPPING));
+    expect(r.itemTypeLines).toEqual([]);
+    expect(itemSetup(r)).toBeUndefined();
+  });
+
+  it("several items in one cell, or no type words: no line, fixed on the row", () => {
+    const r = run(items("Ring, Chain + Payal", "22 (N)"));
+    expect(r.itemTypeLines).toEqual([]);
+    expect(itemsOf(r).map((item) => item.issues.map((issue) => issue.message))).toEqual([["Choose the item type"], ["Choose the item type"]]);
+  });
+});
+
+describe("answers: existing type, new type, joining (D1, D2)", () => {
+  it("an existing type, written in any case or spacing", () => {
+    const r = run(items("Kamarbandh"), { itemTypes: { kamarbandh: { action: "MAP", label: " other " } } });
+    expect(lineOf(r, "kamarbandh")).toMatchObject({ decided: "MAP", labels: ["Other"], needsType: false });
+    expect(itemsOf(r)[0]?.data.itemType).toBe("Other");
+    expect(itemSetup(r)).toBeUndefined();
+  });
+
+  it("an existing type that was deleted since: the line is open again and blocks", () => {
+    const r = run(items("Kamarbandh"), { itemTypes: { kamarbandh: { action: "MAP", label: "Deleted Type" } } });
+    expect(lineOf(r, "kamarbandh")).toMatchObject({ decided: null, needsType: true });
+    expect(getImportBlockers(r).blocked).toBe(true);
+  });
+
+  it("a new name that is a type the shop has joins it, in the shop's spelling, and is not created", () => {
+    const r = run(items("Sone ki chain 2 tola"), { itemTypes: { "ki chain tola": { action: "CREATE", label: "  CHAIN " } } });
+    expect(lineOf(r, "ki chain tola")).toMatchObject({ decided: "CREATE", labels: ["Chain"], name: "CHAIN", joins: { label: "Chain", source: "STANDARD" } });
+    expect(r.newItemTypes).toEqual([]);
+    expect(itemsOf(r)[0]?.data.itemType).toBe("Chain");
+  });
+
+  it("two lines giving the same name (any case, spacing, Unicode form) make one new type; each shows it shares", () => {
+    const nfd = "कड़ा".normalize("NFD");
+    const r = run(items("Kamarbandh", "Hasli"), {
+      itemTypes: { kamarbandh: { action: "CREATE", label: "कड़ा Set" }, hasli: { action: "CREATE", label: ` ${nfd}   set` } },
+    });
+    expect(r.newItemTypes).toEqual(["कड़ा Set"]);
+    expect(itemsOf(r).map((item) => item.data.itemType)).toEqual(["कड़ा Set", "कड़ा Set"]);
+    expect(r.itemTypeLines.map((line) => line.sharedWith)).toEqual([1, 1]);
+    expect(r.itemTypeList.filter((entry) => entry.source === "NEW")).toEqual([{ label: "कड़ा Set", source: "NEW" }]);
+  });
+
+  it("renaming one of two lines that share a name changes only that line; the other still makes the old type (A6)", () => {
+    const r = run(items("Kamarbandh", "Hasli"), {
+      itemTypes: { kamarbandh: { action: "CREATE", label: "Gold Set" }, hasli: { action: "CREATE", label: "Silver Set" } },
+    });
+    expect(r.newItemTypes).toEqual(["Gold Set", "Silver Set"]);
+    expect(r.itemTypeLines.map((line) => line.sharedWith)).toEqual([0, 0]);
+  });
+
+  it("a type of this import can be chosen by name on another line", () => {
+    const r = run(items("Kamarbandh", "Hasli"), {
+      itemTypes: { kamarbandh: { action: "CREATE", label: "Jhumka" }, hasli: { action: "MAP", label: "jhumka" } },
+    });
+    expect(lineOf(r, "hasli")).toMatchObject({ decided: "MAP", labels: ["Jhumka"] });
+    expect(r.newItemTypes).toEqual(["Jhumka"]);
+  });
+
+  it("an answer replaces an automatic match: Payel was read as Anklet, the owner makes it Payal (A3)", () => {
+    const r = run(items("Payel", "payal jodi"), { itemTypes: { anklet: { action: "CREATE", label: "Payal" } } });
+    expect(lineOf(r, "anklet")).toMatchObject({ decided: "CREATE", labels: ["Payal"], otherSpellings: 1 });
+    expect(itemsOf(r).map((item) => item.data.itemType)).toEqual(["Payal", "Payal"]);
+    // The item name stays as written in the file (A10).
+    expect(itemsOf(r).map((item) => item.data.itemName)).toEqual(["Payel", "payal jodi"]);
+  });
+
+  it("the shared list: standard types, then the shop's, then this import's new ones, each name once", () => {
+    const r = run(items("Kamarbandh"), { itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" } } }, {}, withCustom("Nath Set", "nath  set"));
+    expect(r.itemTypeList.map((entry) => entry.source)).toEqual([...CATALOGUE.map(() => "STANDARD"), "YOURS", "NEW"]);
+    expect(r.itemTypeList.filter((entry) => entry.source !== "STANDARD").map((entry) => entry.label)).toEqual(["Nath Set", "Kamarbandh"]);
+  });
+
+  it("a type the shop's list holds twice: one is used every time, and the line says so", () => {
+    const r = run(items("Kamarbandh"), { itemTypes: { kamarbandh: { action: "MAP", label: "NATH SET" } } }, {}, withCustom("nath  set", "Nath Set"));
+    expect(lineOf(r, "kamarbandh")).toMatchObject({ labels: ["nath  set"], duplicateInCatalogue: true });
+  });
+});
+
+describe("twin types (A7)", () => {
+  const catalogue = withCustom("Payal");
+
+  it("spelled like a type: that type; otherwise the line is open and names the types that fit", () => {
+    const r = run(items("payal", "पायल"), {}, {}, catalogue);
+    // Both texts are one line (same typeKey); "पायल" is a tie, so the line needs a choice.
+    expect(lineOf(r, "anklet")).toMatchObject({ decided: null, needsType: true, tie: ["Anklet", "Payal"] });
+    expect(lineOf(r, "anklet")?.suggestedType).toBeUndefined();
+    expect(itemsOf(r).map((item) => item.data.itemType)).toEqual(["Payal", undefined]);
+  });
+
+  it("answered, every row of the line gets the answer", () => {
+    const r = run(items("payal", "पायल"), { itemTypes: { anklet: { action: "MAP", label: "Anklet" } } }, {}, catalogue);
+    expect(itemsOf(r).map((item) => item.data.itemType)).toEqual(["Anklet", "Anklet"]);
+  });
+});
+
+describe("the row's own type (A1, D3, D6)", () => {
+  it("wins over its line, also after the line changes; the line counts it", () => {
+    const t = items("Kamarbandh", "Kamarbandh", "Kamarbandh");
+    const first = run(t, { itemTypes: { kamarbandh: { action: "MAP", label: "Other" } } }, ownType({ 4: "chain" }));
+    expect(itemsOf(first).map((item) => [item.data.itemType, item.ownType ?? false])).toEqual([["Other", false], ["Other", false], ["Chain", true]]);
+    expect(lineOf(first, "kamarbandh")?.ownChoices).toBe(1);
+    const changed = run(t, { itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" } } }, ownType({ 4: "chain" }));
+    expect(itemsOf(changed).map((item) => item.data.itemType)).toEqual(["Kamarbandh", "Kamarbandh", "Chain"]);
+  });
+
+  it("can be one of this import's new types", () => {
+    const r = run(items("Kamarbandh", "Hasli"), { itemTypes: { kamarbandh: { action: "CREATE", label: "Jhumka" }, hasli: { action: "MAP", label: "Necklace" } } }, ownType({ 3: "JHUMKA" }));
+    expect(itemsOf(r).map((item) => item.data.itemType)).toEqual(["Jhumka", "Jhumka"]);
+  });
+
+  it("not in the shared list (deleted, its line excluded, or never a type): an error on the row, which blocks", () => {
+    const r = run(items("Ring", "Ring"), {}, ownType({ 3: "Payal" }));
+    expect(itemsOf(r)[1]?.issues).toEqual([{ rowRef: "item:3", field: "itemType", kind: "error", message: OWN_TYPE_GONE }]);
+    expect(getImportBlockers(r).blocked).toBe(true);
+    // A new type whose only line left the import is gone from the list too.
+    const excluded = run(items("Kamarbandh", "Ring"), { itemTypes: { kamarbandh: { action: "CREATE", label: "Jhumka" } } }, {
+      ...ownType({ 3: "Jhumka" }),
+      exclusions: new Map([[2, "ROW"]]),
+    });
+    expect(itemsOf(excluded)[0]?.issues.map((issue) => issue.message)).toEqual([OWN_TYPE_GONE]);
+  });
+
+  it("every row of a line has its own type: the line needs no choice", () => {
+    const r = run(items("Kamarbandh", "Kamarbandh"), {}, ownType({ 2: "Ring", 3: "Chain" }));
+    expect(lineOf(r, "kamarbandh")).toMatchObject({ decided: null, needsType: false, ownChoices: 2 });
+    expect(itemSetup(r)).toBeUndefined();
+    expect(getImportBlockers(r).blocked).toBe(false);
+  });
+
+  it("fixes a several-items cell; the item name stays as written (A10)", () => {
+    const r = run(items("Ring, Chain"), {}, ownType({ 2: "Ring" }));
+    expect(itemsOf(r)[0]).toMatchObject({ data: { itemType: "Ring", itemName: "Ring, Chain" }, issues: [], ownType: true });
+  });
+
+  it("a blank choice (an old edit that cleared the cell) is no choice", () => {
+    const r = run(items("Ring"), {}, ownType({ 2: null }));
+    expect(itemsOf(r)[0]).toMatchObject({ data: { itemType: "Ring" } });
+    expect(itemsOf(r)[0]?.ownType).toBeUndefined();
+  });
+
+  it("a text lost in export, with the type chosen on the row: only the name is still to fix", () => {
+    const r = run(items("?????"), {}, ownType({ 2: "Ring" }));
+    expect(itemsOf(r)[0]?.data.itemType).toBe("Ring");
+    expect(itemsOf(r)[0]?.issues.map((issue) => issue.field)).toEqual(["itemName"]);
+  });
+
+  it("editing the item name never moves the row to another line", () => {
+    const r = run(items("Kamarbandh"), {}, { overrides: new Map([[2, { "item.itemName": "Chain" }]]) });
+    expect(r.itemTypeLines.map((line) => line.key)).toEqual(["kamarbandh"]);
+    expect(itemsOf(r)[0]?.data).toMatchObject({ itemName: "Chain" });
+    expect(itemsOf(r)[0]?.data.itemType).toBeUndefined();
+  });
+
+  it("an item that is not in a pledge yet takes its own type too", () => {
+    const headers = FULL_HEADERS;
+    const t = table(headers, [
+      fullRow({ No: "A-101", Name: "Ramesh", Item: "Ring" }),
+      fullRow({ No: "A-101", Name: "Sita", Town: "Indore", Item: "Ring" }),
+      fullRow({ No: "B-200", Name: "Mohan", Item: "Ring" }),
+      // No customer, number A-101 (two customers have it), not under an A-101 row: an item to place.
+      fullRow({ No: "A-101", Name: null, Town: null, Address: null, Date: null, Amount: null, Item: "Kamarbandh" }),
+    ]);
+    const r = run(t, {}, ownType({ 5: "Chain" }), CATALOGUE, mapping("ROW_PER_ITEM", FULL_MAPPING));
+    expect(r.unplacedItems.map((item) => [item.data.itemType, item.ownType])).toEqual([["Chain", true]]);
+    expect(lineOf(r, "kamarbandh")).toMatchObject({ ownChoices: 1, needsType: false });
+  });
+});
+
+describe("purity per type and metal (D4)", () => {
+  const table4 = () => items("Kamarbandh", "Ring");
+
+  it("a row's own type with no purity for its metal yet opens a purity line, which blocks", () => {
+    const answers: FileAnswers = { purity: { mode: "TABLE", rows: [{ itemType: "Ring", metal: "GOLD", purity: "91.6" }] } };
+    const settled = run(table4(), { ...answers, itemTypes: { kamarbandh: { action: "MAP", label: "Ring" } } }, {}, CATALOGUE, noPurity);
+    expect(itemSetup(settled)).toBeUndefined();
+    const own = run(table4(), { ...answers, itemTypes: { kamarbandh: { action: "MAP", label: "Ring" } } }, ownType({ 3: "Chain" }), CATALOGUE, noPurity);
+    expect(itemSetup(own)?.purityRows).toEqual([{ itemType: "Chain", metal: "GOLD" }]);
+    expect(getImportBlockers(own).blocked).toBe(true);
+  });
+
+  it("Gold Chain and Silver Chain are separate pairs; a renamed new type is asked again", () => {
+    const t = table(FULL_HEADERS, [fullRow({ No: "1", Item: "Kamarbandh", Metal: "Gold" }), fullRow({ No: "2", Item: "Kamarbandh", Metal: "Silver" })]);
+    const answers: FileAnswers = {
+      purity: { mode: "TABLE", rows: [{ itemType: "Jhumka", metal: "GOLD", purity: "91.6" }] },
+      itemTypes: { kamarbandh: { action: "CREATE", label: "Jhumka" } },
+    };
+    expect(itemSetup(run(t, answers, {}, CATALOGUE, noPurity))?.purityRows).toEqual([{ itemType: "Jhumka", metal: "SILVER" }]);
+    const renamed = run(t, { ...answers, itemTypes: { kamarbandh: { action: "CREATE", label: "Jhumki" } } }, {}, CATALOGUE, noPurity);
+    expect(itemSetup(renamed)?.purityRows).toEqual([
+      { itemType: "Jhumki", metal: "GOLD" },
+      { itemType: "Jhumki", metal: "SILVER" },
+    ]);
+  });
+});
+
+describe("excluded rows", () => {
+  it("leave the step; a line with every row excluded disappears; its answer stays for when they come back", () => {
+    const t = items("Kamarbandh", "Ring");
+    const answers: FileAnswers = { itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" } } };
+    const out = run(t, answers, { exclusions: new Map([[2, "ROW"]]) });
+    expect(out.itemTypeLines.map((line) => line.key)).toEqual(["ring"]);
+    expect(out.newItemTypes).toEqual([]);
+    const back = run(t, answers);
+    expect(lineOf(back, "kamarbandh")).toMatchObject({ decided: "CREATE", labels: ["Kamarbandh"] });
+  });
+});
+
+describe("2,000 distinct item texts", () => {
+  it("stage into 2,000 lines; the pure staging time is reported", () => {
+    const texts = Array.from({ length: 2000 }, (_, i) => `Item ${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}${String.fromCharCode(97 + Math.floor(i / 676))} kind`);
+    const t = items(...texts);
+    run(t); // warm-up
+    const started = performance.now();
+    const r = run(t);
+    const ms = performance.now() - started;
+    expect(r.itemTypeLines).toHaveLength(2000);
+    expect(itemSetup(r)?.decisions).toBe(2000);
+    console.log(`staging 2,000 distinct item texts: ${ms.toFixed(0)} ms`);
+    expect(ms).toBeLessThan(5000);
+  }, 30_000);
+});
