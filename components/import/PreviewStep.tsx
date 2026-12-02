@@ -18,7 +18,8 @@ import { cn } from "@/lib/utils";
 import { importApi, type ApiFailure } from "@/lib/import/ui/api";
 import { LOCAL_MESSAGES, messageFor } from "@/lib/import/ui/messages";
 import { cellText, clampPage, pageCount, reresolve, rowFlags, rowTitle, valueText } from "@/lib/import/ui/rowState";
-import type { CatalogueType, ExcludedRow, ReadKind, RowsPage, StagedRow } from "@/lib/import/ui/types";
+import { itemTypesOpen, plainQuestions } from "@/lib/import/ui/steps";
+import type { ExcludedRow, ReadKind, RowsPage, StagedRow } from "@/lib/import/ui/types";
 import type { FlowContext } from "./ImportFlow";
 import RowSheet from "./RowSheet";
 import { markAutoRun } from "./commitAutoRun";
@@ -74,7 +75,6 @@ export default function PreviewStep({ ctx }: { ctx: FlowContext }) {
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [openRef, setOpenRef] = useState<string | null>(null);
-  const [catalogue, setCatalogue] = useState<CatalogueType[]>([]);
   const [confirmImport, setConfirmImport] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -105,17 +105,6 @@ export default function PreviewStep({ ctx }: { ctx: FlowContext }) {
       live = false;
     };
   }, [importId, tab, filter, page, read.revision, refresh]);
-
-  useEffect(() => {
-    let live = true;
-    (async () => {
-      const result = await importApi.itemTypes();
-      if (live && result.ok) setCatalogue([...result.data.defaults, ...result.data.custom]);
-    })();
-    return () => {
-      live = false;
-    };
-  }, []);
 
   const loading = loadedKey !== key;
   const stagedRows = rowsPage && rowsPage.kind !== "EXCLUDED" && rowsPage.kind === tab ? rowsPage.rows : [];
@@ -217,11 +206,19 @@ export default function PreviewStep({ ctx }: { ctx: FlowContext }) {
         {blockers.blocked ? (
           <InfoNote tone="check">
             Fix, answer or exclude these before you import. Rows you exclude are left out of the import.
-            {blockers.openSteps > 0 && counts.fileQuestions > 0 && (
+            {plainQuestions(stage).length > 0 && (
               <>
                 {" "}
                 <button type="button" className="min-h-11 font-semibold underline" onClick={() => ctx.goTo("questions")}>
                   Open the questions
+                </button>
+              </>
+            )}
+            {itemTypesOpen(stage) && (
+              <>
+                {" "}
+                <button type="button" className="min-h-11 font-semibold underline" onClick={() => ctx.goTo("itemTypes")}>
+                  Open the item types
                 </button>
               </>
             )}
@@ -383,7 +380,7 @@ export default function PreviewStep({ ctx }: { ctx: FlowContext }) {
       </StickyActions>
 
       {openRow && (
-        <RowSheet ctx={ctx} row={openRow} catalogue={catalogue} onClose={() => setOpenRef(null)} refreshing={loading} />
+        <RowSheet ctx={ctx} row={openRow} list={stage.itemTypeList ?? []} onClose={() => setOpenRef(null)} refreshing={loading} />
       )}
 
       <Sheet

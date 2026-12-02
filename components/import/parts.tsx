@@ -20,6 +20,7 @@ export function HeaderBand({
   backLabel,
   icon,
   aside,
+  onBack,
 }: {
   title: React.ReactNode;
   subtitle?: React.ReactNode;
@@ -27,6 +28,8 @@ export function HeaderBand({
   backLabel?: string;
   icon?: React.ReactNode;
   aside?: React.ReactNode;
+  /** Runs before the back link is followed; may call preventDefault (unsaved changes). */
+  onBack?: (event: React.MouseEvent<HTMLAnchorElement>) => void;
 }) {
   return (
     <section className="flex flex-col gap-4 rounded-[24px] bg-card-alt p-4 md:flex-row md:items-center md:justify-between lg:p-6">
@@ -34,6 +37,7 @@ export function HeaderBand({
         {backHref && (
           <Link
             href={backHref}
+            onClick={onBack}
             aria-label={backLabel ?? "Back"}
             className="inline-flex size-11 shrink-0 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:bg-accent"
           >

@@ -1,8 +1,8 @@
 "use client";
 
-// File-wide questions, one at a time, then the two review tables (Item setup,
-// Possible duplicate people), each saved with one button. Owner rule: nothing
-// is pre-selected, except the documented item-type hint in Item setup.
+// File-wide questions, one at a time, then the Possible duplicate people
+// table, saved with one button. Owner rule: nothing is pre-selected. Item
+// types, their metal and purity are settled on their own step, next.
 
 import { useState } from "react";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
@@ -17,9 +17,9 @@ import {
   type TypedValues,
 } from "@/lib/import/ui/answerOptions";
 import { messageFor } from "@/lib/import/ui/messages";
+import { hasItemTypesStep } from "@/lib/import/ui/steps";
 import type { FileQuestion } from "@/lib/import/ui/types";
 import type { FlowContext } from "./ImportFlow";
-import ItemSetupTable from "./ItemSetupTable";
 import PeopleTable from "./PeopleTable";
 import { ErrorNote, FieldLabel, InfoNote, OptionButton, inputClass } from "./parts";
 
@@ -36,6 +36,8 @@ export default function QuestionsStep({ ctx }: { ctx: FlowContext }) {
   const current = plain[Math.min(index, Math.max(0, plain.length - 1))];
   const position = current ? plain.indexOf(current) : 0;
   const { counts } = stage;
+  // Next comes the Item types step when the file has items; else the preview.
+  const next = hasItemTypesStep(stage) ? ({ step: "itemTypes", label: "Next: item types" } as const) : ({ step: "preview", label: "Go to preview" } as const);
 
   return (
     <>
@@ -53,11 +55,16 @@ export default function QuestionsStep({ ctx }: { ctx: FlowContext }) {
             {counts.rowQuestions === 1 ? " it" : " them"} in the preview.
           </p>
         )}
+        {itemSetup && (
+          <p className="text-[13px] text-muted-foreground">
+            Item types: {itemSetup.decisions.toLocaleString("en-IN")} {itemSetup.decisions === 1 ? "decision" : "decisions"} left on the Item types step.
+          </p>
+        )}
         {stage.notices.map((notice) => (
           <InfoNote key={notice.kind}>{notice.message}</InfoNote>
         ))}
-        <button type="button" className={cn(btnSecondary, "self-start")} onClick={() => ctx.goTo("preview")}>
-          Go to preview <ArrowRight size={15} aria-hidden />
+        <button type="button" className={cn(btnSecondary, "self-start")} onClick={() => ctx.goTo(next.step)}>
+          {next.label} <ArrowRight size={15} aria-hidden />
         </button>
       </section>
 
@@ -93,12 +100,11 @@ export default function QuestionsStep({ ctx }: { ctx: FlowContext }) {
         </Card>
       )}
 
-      {itemSetup && <ItemSetupTable key="item-setup" ctx={ctx} question={itemSetup} />}
       {people && <PeopleTable key="people" ctx={ctx} question={people} />}
 
-      {stage.openQuestions.length === 0 && (
-        <button type="button" className={cn(btnPrimary, "self-start")} onClick={() => ctx.goTo("preview")}>
-          Go to preview <ArrowRight size={15} aria-hidden />
+      {plain.length === 0 && !people && (
+        <button type="button" className={cn(btnPrimary, "self-start")} onClick={() => ctx.goTo(next.step)}>
+          {next.label} <ArrowRight size={15} aria-hidden />
         </button>
       )}
     </>

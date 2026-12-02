@@ -144,6 +144,3 @@ export type ResumeReply = { status: "COMMITTING" };
 
 export type UndoReply = { status: "UNDONE"; removed: { pledges: number; customers: number; itemTypes: number; itemTypesKept: number } };
 export type UndoReason = { code: string; count: number; message: string };
-
-export type CatalogueType = { id: string; label: string; isDefault: boolean };
-export type ItemTypesReply = { defaults: CatalogueType[]; custom: CatalogueType[] };

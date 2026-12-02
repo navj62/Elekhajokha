@@ -3,6 +3,7 @@
 // A1-A12). Pure.
 
 import { describe, expect, it } from "vitest";
+import { AnswersPatchSchema } from "../../../lib/import/review/schemas";
 import type { ItemTypeEntry, ItemTypeLine } from "../../../lib/import/stage/types";
 import {
   type Drafts,
@@ -169,6 +170,26 @@ describe("Save", () => {
       },
       changes: 2,
     });
+  });
+
+  it("every patch a Save builds is a body the answers route accepts", () => {
+    const lines = [line("a", { needsMetal: true }), line("b"), line("c", { suggestedType: "Earrings" })];
+    const result = buildItemTypesPatch(
+      lines,
+      drafts({ a: { mode: "NEW", name: "कड़ा  Set" }, b: { mode: "EXISTING", label: "Nath Set" } }, { metals: { a: "SILVER" }, purity: { [`Chain\u0000SILVER`]: "80" } }),
+      LIST,
+      new Set(["c"]),
+      [{ itemType: "Chain", metal: "SILVER" }],
+      {},
+    );
+    if ("problem" in result) throw new Error(result.problem);
+    expect(result.changes).toBe(5);
+    expect(AnswersPatchSchema.safeParse(result.patch).success).toBe(true);
+  });
+
+  it("a purity that is not a number is refused before sending", () => {
+    const result = buildItemTypesPatch([line("a")], drafts({}, { purity: { [`Ring\u0000GOLD`]: "22K" } }), LIST, new Set(), [{ itemType: "Ring", metal: "GOLD" }], {});
+    expect(result).toEqual({ problem: ITEM_TYPE_TEXTS.purity, keys: [] });
   });
 
   it("unsaved changes count only the owner's own choices (for the leave warning)", () => {

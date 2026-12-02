@@ -6,7 +6,7 @@
 // conditional option can never send the wrong answer. Nothing here picks an
 // answer for the owner: every builder needs an explicit choice.
 
-import type { DuplicatePersonRow, FileQuestion, ItemSetupRow, Metal, PurityAnswer } from "../stage/types";
+import type { DuplicatePersonRow, FileQuestion, Metal } from "../stage/types";
 import {
   ADDRESS_OPTIONS,
   COMPOUNDING_OPTIONS,
@@ -27,7 +27,7 @@ import {
   isDurationPeriodsOption,
 } from "../stage/options";
 import type { AnswersPatchBody, RowAnswerBody } from "./bodies";
-import type { FileAnswers, ImportIssue } from "./types";
+import type { ImportIssue } from "./types";
 
 /** Same rule as the server's `decimal` (lib/import/review/schemas.ts). Checked as text: never parsed. */
 export const DECIMAL_TEXT = /^\d{1,6}(\.\d{1,4})?$/;
@@ -181,76 +181,10 @@ export function buildFileAnswer(question: FileQuestion, option: string | null, v
   }
 }
 
-// ─── Item setup table ────────────────────────────────────────────────────────
+// ─── Purity per type and metal ───────────────────────────────────────────────
 
-export const MAX_TYPE_LABEL = 50;
-
-export type ItemTypeChoice = { action: "MAP"; label: string } | { action: "CREATE"; label: string };
-export type ItemSetupDraft = { type?: ItemTypeChoice; metal?: Metal };
-export type PurityDraft = Record<string, string>; // key: purityKey(itemType, metal) → purity text
-
+/** The key of a typed purity for one item type and metal (the Item types step). */
 export const purityKey = (itemType: string, metal: Metal): string => `${itemType}\u0000${metal}`;
-
-/**
- * Initial drafts for the Item setup table. Owner rule: nothing is pre-selected
- * except the documented type hint (`suggestedType`, e.g. tops → Earrings).
- */
-export function initialItemSetupDrafts(rows: readonly ItemSetupRow[]): Record<string, ItemSetupDraft> {
-  const drafts: Record<string, ItemSetupDraft> = {};
-  for (const row of rows) {
-    if (row.needsType && row.suggestedType) drafts[row.key] = { type: { action: "MAP", label: row.suggestedType } };
-  }
-  return drafts;
-}
-
-/** A CREATE choice can only use the item text when it fits the catalogue's 50-character limit. */
-export const canCreateType = (text: string): boolean => text.trim().length > 0 && text.trim().length <= MAX_TYPE_LABEL;
-
-/**
- * The answers patch for the Item setup table: only lines the owner filled in.
- * Purity rows are merged into the stored TABLE answer (same type and metal
- * replaced), because the purity answer is replaced whole on the server.
- */
-export function buildItemSetupPatch(
-  rows: readonly ItemSetupRow[],
-  drafts: Readonly<Record<string, ItemSetupDraft>>,
-  purityRows: readonly { itemType: string; metal: Metal }[],
-  purityDrafts: Readonly<PurityDraft>,
-  stored: FileAnswers,
-): { patch: AnswersPatchBody; filled: number } | { problem: string } {
-  const itemTypes: Record<string, ItemTypeChoice> = {};
-  const metalByType: Record<string, Metal> = {};
-  let filled = 0;
-  for (const row of rows) {
-    const draft = drafts[row.key];
-    if (row.needsType && draft?.type) {
-      const label = draft.type.label.trim();
-      if (label === "" || label.length > MAX_TYPE_LABEL) return { problem: `Item type names can be at most ${MAX_TYPE_LABEL} characters.` };
-      itemTypes[row.key] = { action: draft.type.action, label };
-      filled += 1;
-    }
-    if (row.needsMetal && draft?.metal) {
-      metalByType[row.key] = draft.metal;
-      filled += 1;
-    }
-  }
-
-  const typed = purityRows
-    .map((pair) => ({ ...pair, purity: (purityDrafts[purityKey(pair.itemType, pair.metal)] ?? "").trim() }))
-    .filter((pair) => pair.purity !== "");
-  if (typed.some((pair) => !isDecimalText(pair.purity))) return { problem: "Type each purity as a number, for example 91.6." };
-
-  const patch: AnswersPatchBody = {};
-  if (Object.keys(itemTypes).length > 0) patch.itemTypes = itemTypes;
-  if (Object.keys(metalByType).length > 0) patch.metalByType = metalByType;
-  if (typed.length > 0) {
-    const before: PurityAnswer | undefined = stored.purity;
-    const kept = before?.mode === "TABLE" ? before.rows.filter((row) => !typed.some((t) => t.itemType === row.itemType && t.metal === row.metal)) : [];
-    patch.purity = { mode: "TABLE", rows: [...kept.map((row) => ({ ...row })), ...typed] };
-    filled += typed.length;
-  }
-  return { patch, filled };
-}
 
 // ─── Possible duplicate people table ────────────────────────────────────────
 

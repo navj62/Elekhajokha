@@ -1,7 +1,7 @@
 // The screens' answer builders: every option the staging engine can offer
-// turns into a body the answers route accepts, nothing is pre-selected except
-// the documented type hint, and the bulk action only fills what the owner has
-// not decided.
+// turns into a body the answers route accepts, nothing is pre-selected, and
+// the bulk action only fills what the owner has not decided. (The Item types
+// step's patch: tests/import/ui/itemTypeDrafts.test.ts.)
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -12,16 +12,12 @@ import { extractTable, findHeaderRow, readSheet } from "../../../lib/import/pars
 import { AnswersPatchSchema, RowAnswerSchema } from "../../../lib/import/review/schemas";
 import { type FileQuestion, stageImport } from "../../../lib/import/stage";
 import * as O from "../../../lib/import/stage/options";
-import type { DuplicatePersonRow, ItemSetupRow } from "../../../lib/import/stage/types";
+import type { DuplicatePersonRow } from "../../../lib/import/stage/types";
 import {
   buildFileAnswer,
-  buildItemSetupPatch,
   buildPeoplePatch,
   bulkFill,
   bulkTargets,
-  canCreateType,
-  initialItemSetupDrafts,
-  purityKey,
   rowQuestionAction,
   typedValueProblem,
   valueNeededFor,
@@ -146,52 +142,6 @@ describe("buildFileAnswer", () => {
     expect(buildFileAnswer(purity, O.PURITY_OPTIONS[0] ?? "", { gold: "91.6", silver: "80" })).toEqual({
       purity: { mode: "DEFAULT", gold: "91.6", silver: "80" },
     });
-  });
-});
-
-describe("Item setup table", () => {
-  const rows: ItemSetupRow[] = [
-    { key: "tops", text: "Tops", rowCount: 3, needsType: true, suggestedType: "Earrings", needsMetal: true },
-    { key: "kada", text: "Kada", rowCount: 2, needsType: true, needsMetal: true },
-    { key: "ring", text: "Ring", rowCount: 1, needsType: false, needsMetal: true },
-  ];
-
-  it("pre-selects only the documented type hint; never a metal, never a type without a hint", () => {
-    expect(initialItemSetupDrafts(rows)).toEqual({ tops: { type: { action: "MAP", label: "Earrings" } } });
-  });
-
-  it("sends only the lines the owner filled, and the body is accepted", () => {
-    const built = buildItemSetupPatch(rows, { kada: { type: { action: "CREATE", label: "Kada" }, metal: "SILVER" } }, [], {}, {});
-    if ("problem" in built) throw new Error(built.problem);
-    expect(built.patch).toEqual({ itemTypes: { kada: { action: "CREATE", label: "Kada" } }, metalByType: { kada: "SILVER" } });
-    expect(built.filled).toBe(2);
-    expect(AnswersPatchSchema.safeParse(built.patch).success).toBe(true);
-  });
-
-  it("purity rows merge into the stored per-type table, the same pair replaced", () => {
-    const built = buildItemSetupPatch(
-      rows,
-      {},
-      [{ itemType: "Ring", metal: "GOLD" }],
-      { [purityKey("Ring", "GOLD")]: "91.6" },
-      { purity: { mode: "TABLE", rows: [{ itemType: "Chain", metal: "SILVER", purity: "80" }, { itemType: "Ring", metal: "GOLD", purity: "75" }] } },
-    );
-    if ("problem" in built) throw new Error(built.problem);
-    expect(built.patch.purity).toEqual({
-      mode: "TABLE",
-      rows: [
-        { itemType: "Chain", metal: "SILVER", purity: "80" },
-        { itemType: "Ring", metal: "GOLD", purity: "91.6" },
-      ],
-    });
-    expect(AnswersPatchSchema.safeParse(built.patch).success).toBe(true);
-  });
-
-  it("a purity that is not a number, or a type name over 50 characters, is refused before sending", () => {
-    expect(buildItemSetupPatch(rows, {}, [{ itemType: "Ring", metal: "GOLD" }], { [purityKey("Ring", "GOLD")]: "22K" }, {})).toHaveProperty("problem");
-    const long = "x".repeat(51);
-    expect(canCreateType(long)).toBe(false);
-    expect(buildItemSetupPatch(rows, { kada: { type: { action: "CREATE", label: long } } }, [], {}, {})).toHaveProperty("problem");
   });
 });
 

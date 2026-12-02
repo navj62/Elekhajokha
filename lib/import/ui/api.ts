@@ -11,7 +11,6 @@ import type {
   CommitStartReply,
   ImportList,
   ImportRead,
-  ItemTypesReply,
   MappingConfirmBody,
   MappingProposal,
   ReadKind,
@@ -123,7 +122,6 @@ export const importApi = {
   resume: (id: string) => toResult<ResumeReply>(fetch(`${base(id)}/commit/resume`, json("POST"))),
   undo: (id: string) => toResult<UndoReply>(fetch(`${base(id)}/undo`, json("POST"))),
 
-  itemTypes: () => toResult<ItemTypesReply>(fetch("/api/item-types", { cache: "no-store" })),
 };
 
 export type ImportApi = typeof importApi;

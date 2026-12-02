@@ -21,9 +21,21 @@ import { pickerValue } from "@/lib/import/ui/dates";
 import { FIELD_LABELS, inputOf, type FieldInput } from "@/lib/import/ui/fieldLabels";
 import { messageFor } from "@/lib/import/ui/messages";
 import { bareField, cellText, editableFields, issuesByField, rowTitle, valueText } from "@/lib/import/ui/rowState";
-import type { CatalogueType, ImportIssue, StagedRow } from "@/lib/import/ui/types";
+import { labelKey } from "@/lib/import/stage/itemType";
+import { EMPTY_DRAFTS, newTypeNames, typeOptions } from "@/lib/import/ui/itemTypeDrafts";
+import type { ImportIssue, ItemTypeEntry, StageResponse, StagedRow } from "@/lib/import/ui/types";
 import type { FlowContext } from "./ImportFlow";
+import TypePicker from "./TypePicker";
 import { ErrorNote, FieldLabel, InfoNote, OptionButton, inputClass } from "./parts";
+
+const METAL_NAMES: Record<string, string> = { GOLD: "Gold", SILVER: "Silver" };
+
+/** After a row's type was chosen: the note when its type and metal still need a purity on the Item types step. */
+function purityLeft(reply: StageResponse, label: string, metal: unknown): string | null {
+  const pairs = reply.openQuestions.find((question) => question.kind === "ITEM_SETUP")?.purityRows ?? [];
+  const pair = pairs.find((entry) => labelKey(entry.itemType) === labelKey(label) && entry.metal === metal);
+  return pair ? `Set the purity for ${pair.itemType} · ${METAL_NAMES[pair.metal] ?? pair.metal} on the Item types step.` : null;
+}
 
 const EMPTY = "";
 
@@ -101,10 +113,13 @@ function IssueList({
   );
 }
 
-function EntityEditor({ ctx, row, catalogue, heading }: { ctx: FlowContext; row: StagedRow; catalogue: CatalogueType[]; heading?: string }) {
+function EntityEditor({ ctx, row, list, heading }: { ctx: FlowContext; row: StagedRow; list: readonly ItemTypeEntry[]; heading?: string }) {
   const [edits, setEdits] = useState<Partial<Record<FieldKey, string>>>({});
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // A type chosen on this row whose type and metal have no purity yet: set it on the Item types step (A11).
+  const [purityNote, setPurityNote] = useState<string | null>(null);
+  const options = typeOptions(list, newTypeNames([], EMPTY_DRAFTS, list));
   const byField = issuesByField(row);
   const linked = row.kind === "CUSTOMER" && Boolean(row.data.link);
   const fields = editableFields(row.kind);
@@ -129,6 +144,7 @@ function EntityEditor({ ctx, row, catalogue, heading }: { ctx: FlowContext; row:
         if (result.code !== "CONFLICT") setError(messageFor(result));
         break;
       }
+      if (field === "item.itemType") setPurityNote(purityLeft(result.data, text, row.data.values.metalType));
       setEdits((previous) => {
         const next = { ...previous };
         delete next[field];
@@ -139,6 +155,14 @@ function EntityEditor({ ctx, row, catalogue, heading }: { ctx: FlowContext; row:
   }
 
   const general = byField.get("") ?? [];
+
+  /** Back to the type the row's line has on the Item types step. */
+  async function backToStepChoice() {
+    setError(null);
+    setPurityNote(null);
+    const result = await ctx.stageChange(() => importApi.editRow(ctx.importId, { rowRef: row.data.rowRef, field: "item.itemType", reset: true }));
+    if (result && !result.ok && result.code !== "CONFLICT") setError(messageFor(result));
+  }
 
   return (
     <section className="flex flex-col gap-4">
@@ -166,15 +190,39 @@ function EntityEditor({ ctx, row, catalogue, heading }: { ctx: FlowContext; row:
                 ) : input.kind === "select" ? (
                   <ThemedSelect value={selectValue(input, text)} onChange={set} options={input.options} placeholder="Not set" />
                 ) : input.kind === "itemType" ? (
-                  <ThemedSelect
-                    value={text}
-                    onChange={set}
-                    placeholder="Choose a type"
-                    options={[
-                      ...(text !== "" && !catalogue.some((entry) => entry.label === text) ? [{ value: text, label: text }] : []),
-                      ...catalogue.map((entry) => ({ value: entry.label, label: entry.label, group: entry.isDefault ? "Standard types" : "Your types" })),
-                    ]}
-                  />
+                  <div className="flex flex-col gap-2">
+                    {row.data.ownType && (
+                      <span className="self-start rounded-full bg-muted px-2 py-0.5 text-[11px] font-bold text-muted-foreground">Set on this row</span>
+                    )}
+                    <TypePicker
+                      label={FIELD_LABELS[field]}
+                      value={options.some((option) => labelKey(option.label) === labelKey(text)) ? text : ""}
+                      options={options}
+                      disabled={ctx.busy}
+                      invalid={issues.some((issue) => issue.kind === "error")}
+                      onChange={set}
+                    />
+                    <div className="flex flex-wrap gap-x-4">
+                      {row.data.ownType && (
+                        <button type="button" className="min-h-11 text-[13px] font-semibold underline" disabled={ctx.busy} onClick={() => backToStepChoice()}>
+                          Use the Item types step&apos;s choice
+                        </button>
+                      )}
+                      <button type="button" className="min-h-11 text-[13px] font-semibold underline" onClick={() => ctx.goTo("itemTypes")}>
+                        Edit item types
+                      </button>
+                    </div>
+                    {purityNote && (
+                      <InfoNote tone="check">
+                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {purityNote}
+                          <button type="button" className="min-h-11 font-semibold underline" onClick={() => ctx.goTo("itemTypes")}>
+                            Go to item types
+                          </button>
+                        </span>
+                      </InfoNote>
+                    )}
+                  </div>
                 ) : (
                   <input
                     id={id}
@@ -306,13 +354,14 @@ function PlaceItem({ ctx, row }: { ctx: FlowContext; row: StagedRow }) {
 export default function RowSheet({
   ctx,
   row,
-  catalogue,
+  list,
   onClose,
   refreshing,
 }: {
   ctx: FlowContext;
   row: StagedRow;
-  catalogue: CatalogueType[];
+  /** The shared item type list (D3). */
+  list: readonly ItemTypeEntry[];
   onClose: () => void;
   refreshing: boolean;
 }) {
@@ -339,14 +388,14 @@ export default function RowSheet({
           </p>
         )}
         {row.kind === "UNPLACED_ITEM" && <PlaceItem key={`place-${row.data.rowRef}`} ctx={ctx} row={row} />}
-        <EntityEditor key={row.data.rowRef} ctx={ctx} row={row} catalogue={catalogue} heading={row.kind === "PLEDGE" ? "Pledge" : undefined} />
+        <EntityEditor key={row.data.rowRef} ctx={ctx} row={row} list={list} heading={row.kind === "PLEDGE" ? "Pledge" : undefined} />
         {items.map((item, at) => (
           <div key={item.data.rowRef} className="flex flex-col gap-4 border-t border-border pt-5">
             <EntityEditor
               key={item.data.rowRef}
               ctx={ctx}
               row={item}
-              catalogue={catalogue}
+              list={list}
               heading={`Item ${at + 1} of ${items.length} · file row ${item.rowNumber}`}
             />
             {items.length > 1 && <ExcludeButton ctx={ctx} row={item} onExcluded={() => showToast("The item was excluded.")} />}
