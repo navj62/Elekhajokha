@@ -210,21 +210,19 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
       duration: "PERIODS",
       invalidMobiles: true,
     };
-    type Question = {
-      id: string;
-      itemRows?: { key: string; text: string; needsMetal: boolean; needsType: boolean; suggestedType?: string }[];
-      peopleRows?: { subject: string; differs: string }[];
-    };
+    type Question = { id: string; peopleRows?: { subject: string; differs: string }[] };
+    type TypeLine = { key: string; cleaned: string; needsMetal: boolean; needsType: boolean; suggestedType?: string };
     /** Answers the review tables that are open, the way the fixture does. */
     const answerTables = async (first: Record<string, unknown> = {}) => {
       const metalByType: Record<string, string> = {};
       const itemTypes: Record<string, unknown> = {};
       const samePerson: Record<string, boolean> = {};
+      const lines = ((await h.api.read(id, "?itemTypes=1")).body.stage as { itemTypeLines: TypeLine[] }).itemTypeLines;
+      for (const line of lines) {
+        if (line.needsMetal) metalByType[line.key] = gold.test(line.key + line.cleaned) ? "GOLD" : "SILVER";
+        if (line.needsType) itemTypes[line.key] = line.suggestedType ? { action: "MAP", label: line.suggestedType } : { action: "CREATE", label: line.cleaned };
+      }
       for (const question of stage.openQuestions as Question[]) {
-        for (const line of question.itemRows ?? []) {
-          if (line.needsMetal) metalByType[line.key] = gold.test(line.key + line.text) ? "GOLD" : "SILVER";
-          if (line.needsType) itemTypes[line.key] = line.suggestedType ? { action: "MAP", label: line.suggestedType } : { action: "CREATE", label: line.text };
-        }
         for (const line of question.peopleRows ?? []) if (line.differs !== "existing") samePerson[line.subject] = true;
       }
       stage = (await h.api.answers(id, { ...first, metalByType, itemTypes, samePerson })).body;
@@ -573,8 +571,8 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     const owner = await shop(`type_${name.replace(/\W+/g, "_")}`);
     expect(again).not.toBe(label);
     const id = await review([row({ Item: label }), row({ No: "A-102", Name: "Lata Kushwaha", Item: label })]);
-    const open = (await h.api.read(id)).body.stage as { openQuestions: { itemRows?: { key: string }[] }[] };
-    const key = open.openQuestions.flatMap((question) => question.itemRows ?? [])[0]?.key ?? "";
+    const open = (await h.api.read(id, "?itemTypes=1")).body.stage as { itemTypeLines: { key: string }[] };
+    const key = open.itemTypeLines[0]?.key ?? "";
     const answered = await h.api.answers(id, { itemTypes: { [key]: { action: "CREATE", label } } });
     expect(answered.body.blockers).toMatchObject({ blocked: false });
     expect((await h.api.commit(id)).status).toBe(200);
@@ -1035,6 +1033,129 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     }
     expect(await holdings(owner)).toEqual(have);
     expect(await prisma.import.findUnique({ where: { id } })).toMatchObject({ status: "COMMITTED" });
+  }, 120_000);
+
+  // ─── The Item types step: joining, find-or-create, undo ──────────────────
+
+  /** The shop's own item types, by label. */
+  const typesOf = async (owner: Shop) =>
+    (await prisma.pledgeItemType.findMany({ where: { userId: owner.id }, orderBy: { label: "asc" } })).map((type) => type.label);
+  const itemLabels = async (owner: Shop) =>
+    (await prisma.pledgeItem.findMany({ where: { pledge: { customer: { userId: owner.id } } }, select: { itemType: true } })).map((item) => item.itemType).sort();
+
+  it("a new name equal to a type the shop has joins it: nothing created, no record, and undo leaves it alone", async () => {
+    const owner = await shop("type_join");
+    await prisma.pledgeItemType.create({ data: { label: "Payal", userId: owner.id, isDefault: false } });
+    // "Payel" is read as Anklet automatically; the owner makes it the shop's own "Payal" by typing "payal".
+    const id = await review([row({ Item: "Payel" }), row({ No: "A-102", Name: "Lata Kushwaha", Item: "Payel" })]);
+    const answered = await h.api.answers(id, { itemTypes: { anklet: { action: "CREATE", label: "payal" } } });
+    expect(answered.body.blockers).toMatchObject({ blocked: false });
+    const done = await commit(id);
+    expect(done.body.counts).toMatchObject({ pledges: 2, itemTypesCreated: 0 });
+    expect(await prisma.importedRecord.count({ where: { importId: id, entityType: "ITEM_TYPE" } })).toBe(0);
+    expect(await itemLabels(owner)).toEqual(["Payal", "Payal"]);
+    expect(await h.api.undo(id)).toMatchObject({ status: 200, body: { removed: { pledges: 2, itemTypes: 0 } } });
+    expect(await typesOf(owner)).toEqual(["Payal"]);
+  }, 120_000);
+
+  it("a type the owner creates in the app during review is joined at the start: never a second one", async () => {
+    const owner = await shop("type_app");
+    const id = await review([row({ Item: "Kamarbandh" })]);
+    expect((await h.api.answers(id, { itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" } } })).body.blockers).toMatchObject({ blocked: false });
+    // The app's own route, in another case.
+    const appTypes = await import("../../app/api/item-types/route");
+    const created = await reply(await appTypes.POST(new NextRequest("http://test/api/item-types", { method: "POST", body: JSON.stringify({ label: "KAMARBANDH" }) })));
+    expect(created.status).toBe(201);
+    const done = await commit(id);
+    expect(done.body.counts).toMatchObject({ pledges: 1, itemTypesCreated: 0 });
+    expect(await typesOf(owner)).toEqual(["KAMARBANDH"]);
+    expect(await itemLabels(owner)).toEqual(["KAMARBANDH"]);
+    expect(await h.api.undo(id)).toMatchObject({ status: 200, body: { removed: { itemTypes: 0 } } });
+    expect(await typesOf(owner)).toEqual(["KAMARBANDH"]);
+  }, 120_000);
+
+  it("a type created between the start and the chunk is linked by name, not created again", async () => {
+    const owner = await shop("type_between");
+    const id = await review([row({ Item: "Kamarbandh" })]);
+    await h.api.answers(id, { itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" } } });
+    expect((await h.api.commit(id)).status).toBe(200);
+    // Another case: the same name by labelKey.
+    const mine = await prisma.pledgeItemType.create({ data: { label: "kamarbandh", userId: owner.id, isDefault: false } });
+    const { last } = await chunks(id);
+    expect(last).toMatchObject({ status: 200, body: { done: true, counts: { itemTypesCreated: 0 } } });
+    expect(await prisma.importedRecord.findFirst({ where: { importId: id, entityType: "ITEM_TYPE" } })).toMatchObject({ entityId: mine.id, action: "LINKED" });
+    expect(await typesOf(owner)).toEqual(["kamarbandh"]);
+  }, 120_000);
+
+  it("the same label written by another session while the chunk inserts it: the chunk waits, then links it (no failure, no duplicate)", async () => {
+    const owner = await shop("type_race");
+    const id = await review([row({ Item: "Kamarbandh" })]);
+    await h.api.answers(id, { itemTypes: { kamarbandh: { action: "CREATE", label: "Kamarbandh" } } });
+    expect((await h.api.commit(id)).status).toBe(200);
+    let chunk: Promise<Reply> | undefined;
+    await prisma.$transaction(async (tx) => {
+      await tx.pledgeItemType.create({ data: { label: "Kamarbandh", userId: owner.id, isDefault: false } });
+      const pid = await pidOf(tx);
+      chunk = h.api.chunk(id);
+      chunk.catch(() => {});
+      // The chunk's insert of the same label waits on this uncommitted row.
+      await waitUntilBlockedBy(pid, "the chunk's insert");
+    }, { timeout: 20_000 });
+    const last = await chunk;
+    expect(last).toMatchObject({ status: 200, body: { done: true, counts: { itemTypesCreated: 0 } } });
+    expect(await typesOf(owner)).toEqual(["Kamarbandh"]);
+    expect(await prisma.importedRecord.findFirst({ where: { importId: id, entityType: "ITEM_TYPE" } })).toMatchObject({ action: "LINKED" });
+  }, 120_000);
+
+  it("new types are created once across chunks, a repeated chunk and a resume", async () => {
+    const owner = await shop("type_once");
+    const id = await review([
+      row({ Item: "Kamarbandh" }),
+      row({ No: "A-102", Name: "Lata Kushwaha", Item: "Hasli" }),
+      row({ No: "A-103", Name: "Mohan Verma", Item: "Kamarbandh" }),
+    ]);
+    // Two lines give one new name in two spellings: one new type.
+    await h.api.answers(id, {
+      itemTypes: { kamarbandh: { action: "CREATE", label: "Jhumka" }, hasli: { action: "CREATE", label: "JHUMKA" } },
+    });
+    expect((await h.api.commit(id)).status).toBe(200);
+    const one = { pledges: 1, customers: 1 };
+    await service.runChunk(owner.id, id, one);
+    await service.runChunk(owner.id, id, one);
+    // A failure, then resume.
+    await prisma.import.update({ where: { id }, data: { status: "FAILED" } });
+    expect((await h.api.resume(id)).status).toBe(200);
+    const { last } = await chunks(id);
+    expect(last).toMatchObject({ status: 200, body: { done: true, counts: { pledges: 3, itemTypesCreated: 1 } } });
+    expect(await chunks(id)).toMatchObject({ last: { status: 200, body: { done: true } } });
+    expect(await typesOf(owner)).toEqual(["Jhumka"]);
+    expect(await itemLabels(owner)).toEqual(["Jhumka", "Jhumka", "Jhumka"]);
+    expect(await prisma.importedRecord.count({ where: { importId: id, entityType: "ITEM_TYPE" } })).toBe(1);
+  }, 180_000);
+
+  it("a pre-existing type chosen on the step and then deleted: the start re-stages and refuses; nothing is written", async () => {
+    const owner = await shop("type_deleted");
+    const mine = await prisma.pledgeItemType.create({ data: { label: "Bajuband", userId: owner.id, isDefault: false } });
+    const id = await review([row({ Item: "Kamarbandh" })]);
+    expect((await h.api.answers(id, { itemTypes: { kamarbandh: { action: "MAP", label: "Bajuband" } } })).body.blockers).toMatchObject({ blocked: false });
+    await prisma.pledgeItemType.delete({ where: { id: mine.id } });
+    expect(await h.api.commit(id)).toMatchObject({ status: 409, body: { code: "BLOCKED" } });
+    const lines = ((await h.api.read(id, "?itemTypes=1")).body.stage as { itemTypeLines: { key: string; needsType: boolean }[] }).itemTypeLines;
+    expect(lines).toMatchObject([{ key: "kamarbandh", needsType: true }]);
+    expect(await holdings(owner)).toMatchObject({ customers: 0, pledges: 0, types: 0 });
+  }, 120_000);
+
+  it("the shop's list writes a name twice: the commit writes the spelling staging showed, and creates nothing", async () => {
+    const owner = await shop("type_twice");
+    await prisma.pledgeItemType.create({ data: { label: "Nath Set", userId: owner.id, isDefault: false, createdAt: new Date("2025-01-01") } });
+    await prisma.pledgeItemType.create({ data: { label: "nath  set", userId: owner.id, isDefault: false, createdAt: new Date("2025-02-01") } });
+    const id = await review([row({ Item: "Kamarbandh" })]);
+    await h.api.answers(id, { itemTypes: { kamarbandh: { action: "CREATE", label: "NATH SET" } } });
+    const lines = ((await h.api.read(id, "?itemTypes=1")).body.stage as { itemTypeLines: { labels: string[]; duplicateInCatalogue?: boolean }[] }).itemTypeLines;
+    expect(lines[0]).toMatchObject({ labels: ["Nath Set"], duplicateInCatalogue: true });
+    await commit(id);
+    expect(await itemLabels(owner)).toEqual(["Nath Set"]);
+    expect(await prisma.pledgeItemType.count({ where: { userId: owner.id } })).toBe(2);
   }, 120_000);
 
   // ─── Undo racing another request ─────────────────────────────────────────

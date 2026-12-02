@@ -19,7 +19,7 @@ import { prisma } from "@/lib/prisma";
 import { ImportHttpError, conflict, notFound } from "../review/http";
 import type { ImportStatusName, StoredRowData, StoredStaged } from "../review/restage";
 import { STAGE_TX, type StageSave, lockUser, writeStage } from "../review/store";
-import { labelKey } from "../stage/itemType";
+import { indexCatalogue, labelKey } from "../stage/itemType";
 import { CommitDataError, type CustomerWrite, type PledgeWrite, buildCustomer, buildPledge } from "./build";
 import { isDeadlock, retryOnDeadlock } from "./deadlock";
 import { CUSTOMER_FINGERPRINT, PLEDGE_FINGERPRINT, PLEDGE_MATCHES_AUDIT } from "./fingerprintSql";
@@ -194,10 +194,23 @@ async function progressOf(tx: Tx, importId: string): Promise<CommitProgress> {
   return { pledges: { done: pledgesDone, total: pledgeRows }, customers: { done: customersDone, total: customerRows } };
 }
 
+/** The shop's item types, standard first, then oldest: the order indexCatalogue picks from, as in staging. */
+function catalogueOf(tx: Tx, userId: string) {
+  return tx.pledgeItemType.findMany({
+    where: { OR: [{ isDefault: true }, { userId }] },
+    select: { id: true, label: true, isDefault: true },
+    orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
+}
+
 /**
- * The approved new item types, created once. A label that meanwhile exists in
- * the shop's catalogue (compared with labelKey, as staging does) is recorded as LINKED and not
- * created again; undo then leaves it alone.
+ * The approved new item types, created once (find-or-create by labelKey, for
+ * this shop, in the chunk's transaction under the import lock). A label that
+ * meanwhile exists in the shop's catalogue (compared with labelKey, as staging
+ * does) is recorded as LINKED and not created again; undo then leaves it
+ * alone. A label the app writes in the same instant does not fail the chunk:
+ * the insert skips it (the unique index on the shop and label) and it is read
+ * back and linked.
  */
 async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels: readonly string[], now: Date): Promise<void> {
   if (labels.length === 0) return;
@@ -205,8 +218,9 @@ async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels:
   const have = new Set(recorded.map((record) => record.importRowId));
   const missing = [...new Set(labels)].filter((label) => !have.has(typeRowId(label)));
 
-  const catalogue = await tx.pledgeItemType.findMany({ where: { OR: [{ isDefault: true }, { userId }] }, select: { id: true, label: true } });
-  const byKey = new Map(catalogue.map((type) => [labelKey(type.label), type.id]));
+  const catalogue = await catalogueOf(tx, userId);
+  const index = indexCatalogue(catalogue);
+  const idOf = (label: string): string | undefined => index.byKey.get(labelKey(label))?.id;
 
   // A recorded type the owner deleted since (owner decision): if the owner has re-created the
   // label, the record now points at that type as LINKED, so undo leaves it alone. If not, nothing
@@ -214,31 +228,44 @@ async function ensureItemTypes(tx: Tx, userId: string, importId: string, labels:
   const alive = new Set(catalogue.map((type) => type.id));
   for (const record of recorded) {
     if (alive.has(record.entityId)) continue;
-    const again = byKey.get(labelKey(record.importRowId.slice("type:".length)));
+    const again = idOf(record.importRowId.slice("type:".length));
     if (again !== undefined) await tx.importedRecord.update({ where: { id: record.id }, data: { entityId: again, action: "LINKED" } });
   }
   if (missing.length === 0) return;
 
-  const types: { id: string; label: string; isDefault: boolean; userId: string }[] = [];
-  const records: Prisma.ImportedRecordCreateManyInput[] = [];
+  const created = new Map<string, string>();
+  const linked = new Map<string, string>();
+  const fresh: { id: string; label: string }[] = [];
   for (const label of missing) {
-    const key = labelKey(label);
-    const existing = byKey.get(key);
-    const id = existing ?? randomUUID();
-    if (existing === undefined) {
-      types.push({ id, label, isDefault: false, userId });
-      byKey.set(key, id);
-    }
-    records.push({
-      importId,
-      importRowId: typeRowId(label),
-      entityType: "ITEM_TYPE",
-      entityId: id,
-      action: existing === undefined ? "CREATED" : "LINKED",
-      createdAt: now,
-    });
+    const existing = idOf(label);
+    if (existing !== undefined) linked.set(labelKey(label), existing);
+    else if (!fresh.some((type) => labelKey(type.label) === labelKey(label))) fresh.push({ id: randomUUID(), label });
   }
-  if (types.length > 0) await tx.pledgeItemType.createMany({ data: types });
+  if (fresh.length > 0) {
+    // One statement; the rows travel as one JSON parameter, never as SQL text.
+    const inserted = await tx.$queryRaw<{ id: string; label: string }[]>`
+      INSERT INTO "pledge_item_types" ("id", "label", "isDefault", "userId")
+      SELECT r."id", r."label", false, ${userId}
+      FROM jsonb_to_recordset(${JSON.stringify(fresh)}::jsonb) AS r("id" text, "label" text)
+      ON CONFLICT ("userId", "label") DO NOTHING
+      RETURNING "id", "label"`;
+    for (const type of inserted) created.set(labelKey(type.label), type.id);
+    if (inserted.length < fresh.length) {
+      const again = indexCatalogue(await catalogueOf(tx, userId));
+      for (const type of fresh) {
+        const key = labelKey(type.label);
+        const id = again.byKey.get(key)?.id;
+        if (!created.has(key) && id !== undefined) linked.set(key, id);
+      }
+    }
+  }
+
+  const records: Prisma.ImportedRecordCreateManyInput[] = missing.map((label) => {
+    const key = labelKey(label);
+    const id = created.get(key) ?? linked.get(key);
+    if (id === undefined) throw new CommitFailure("UNEXPECTED");
+    return { importId, importRowId: typeRowId(label), entityType: "ITEM_TYPE", entityId: id, action: created.has(key) ? "CREATED" : "LINKED", createdAt: now };
+  });
   await tx.importedRecord.createMany({ data: records });
 }
 
@@ -372,7 +399,7 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
       select: ROW_SELECT,
       orderBy: [{ rowNumber: "asc" }, { id: "asc" }],
     }),
-    tx.pledgeItemType.findMany({ where: { OR: [{ isDefault: true }, { userId }] }, select: { label: true } }),
+    catalogueOf(tx, userId),
   ]);
 
   const customerIds = await ensureCustomers(tx, userId, importId, customerRows, now);
@@ -383,12 +410,13 @@ async function writePledges(tx: Tx, userId: string, importId: string, pledgeRows
     list.push(item);
     itemsOf.set(pledgeKey(item), list);
   }
-  // The label as the catalogue writes it: the pledge route accepts only catalogue labels.
+  // The label as the catalogue writes it: the pledge route accepts only catalogue labels. A name the
+  // catalogue writes twice gives the same type staging showed (indexCatalogue).
+  const index = indexCatalogue(catalogue);
   const exact = new Set(catalogue.map((type) => type.label));
-  const byKey = new Map(catalogue.map((type) => [labelKey(type.label), type.label]));
-  const labelOf = (label: string): string | undefined => (exact.has(label) ? label : byKey.get(labelKey(label)));
+  const labelOf = (label: string): string | undefined => (exact.has(label) ? label : index.byKey.get(labelKey(label))?.label);
   // Every missing label of the rest of the import is named at once, so the owner re-creates them in one go.
-  const gone = async () => new CommitFailure("ITEM_TYPE_GONE", { itemTypes: await missingItemTypes(tx, importId, new Set(byKey.keys())) });
+  const gone = async () => new CommitFailure("ITEM_TYPE_GONE", { itemTypes: await missingItemTypes(tx, importId, new Set(index.byKey.keys())) });
 
   const pledges: Prisma.PledgeCreateManyInput[] = [];
   const items: Prisma.PledgeItemCreateManyInput[] = [];
@@ -506,8 +534,15 @@ async function finish(tx: Tx, userId: string, importId: string, staged: StoredSt
       error: null,
       counts: json(counts),
       fileAnswers: Prisma.DbNull,
-      // The numbers of the last staging run stay for the list; questions and notices (which name rows) do not.
-      staged: staged === null ? Prisma.DbNull : json({ source: staged.source, stage: staged.stage === null ? null : { ...staged.stage, openQuestions: [], notices: [] } }),
+      // The numbers of the last staging run stay for the list; questions, notices and the Item types
+      // step's lines and list (which name rows and the file's item texts) do not.
+      staged:
+        staged === null
+          ? Prisma.DbNull
+          : json({
+              source: staged.source,
+              stage: staged.stage === null ? null : { ...staged.stage, openQuestions: [], notices: [], itemTypeLines: [], itemTypeList: [] },
+            }),
     },
   });
   return counts;
