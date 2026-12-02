@@ -1,7 +1,20 @@
 export * from "./types";
 export { stageImport } from "./stage";
 export { FIELDS_WITH_FALLBACK, fillDownMerges, isPlainCounter, resolveColumns, withoutEmptyColumns } from "./columns";
-export { cleanItemText, findLabel, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey } from "./itemType";
+export {
+  type CatalogueIndex,
+  type CatalogueMatch,
+  catalogueMatch,
+  cleanItemText,
+  findLabel,
+  indexCatalogue,
+  labelKey,
+  looksLikeSeveralItems,
+  matchCatalogue,
+  suggestType,
+  typeKey,
+  typeName,
+} from "./itemType";
 export { detectMetal } from "./metal";
 export { allSmallCounts, daysToMonths, headerNumber, isDayColumn } from "./duration";
 export { deriveStatus, readStatusWord } from "./status";

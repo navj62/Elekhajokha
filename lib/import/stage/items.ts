@@ -13,7 +13,7 @@ import { type WeightUnit, detectWeightUnitFromHeader, normalizeWeight } from "..
 import type { CellValue, TableRow } from "../parse";
 import { PLAUSIBLE_GOLD_ITEM_MAX_GRAMS } from "../targetSchema";
 import type { ImportIssue } from "../types";
-import { cleanItemText, findLabel, labelKey, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey } from "./itemType";
+import { cleanItemText, findLabel, labelKey, looksLikeSeveralItems, matchCatalogue, suggestType, typeKey, typeName } from "./itemType";
 import { detectMetal } from "./metal";
 import { type Draft, type Run, ask, cell, edited, fileCell, has, hasFor, header, newDraft, note, rowAnswer, take } from "./run";
 import { type ItemSetupRow, type Metal, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "./types";
@@ -75,8 +75,8 @@ function readTypeAndMetal(
   if (label === null && inTable) {
     const answer = run.answers.itemTypes?.[key];
     if (answer?.action === "MAP") label = findLabel(answer.label, run.context.itemTypes);
-    else if (answer?.action === "CREATE" && cleanText(answer.label) !== "") {
-      const created = cleanText(answer.label).normalize("NFC").replace(/\s+/g, " ");
+    else if (answer?.action === "CREATE" && typeName(answer.label) !== "") {
+      const created = typeName(answer.label);
       label = findLabel(created, run.context.itemTypes);
       if (label === null) {
         // One new type per name, whatever its case, spacing or Unicode form: labelled as first written.

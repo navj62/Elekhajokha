@@ -99,50 +99,131 @@ export function looksLikeSeveralItems(text: string): boolean {
 }
 
 /**
- * The form in which two item type labels are compared, everywhere: staging,
- * the catalogue lookup and the commit. Case, spacing and the Unicode form
- * (कड़ी with one or two code points) do not matter.
+ * The spelling an item type name is stored and shown in: unusual spaces made
+ * plain, Unicode NFC, inner whitespace collapsed to one space, trimmed. Used
+ * for every name the owner types and every name the import creates.
  */
-export function labelKey(label: string): string {
-  return label.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
-}
-
-/** The catalogue label written exactly like `label` (labelKey), or null. */
-export function findLabel(label: string, catalogue: readonly CatalogueItemType[]): string | null {
-  const wanted = labelKey(label);
-  if (wanted === "") return null;
-  return catalogue.find((type) => labelKey(type.label) === wanted)?.label ?? null;
-}
-
-/** Among labels that mean the same type, the one for this metal; else the one that names no metal. */
-function pickByMetal(labels: readonly string[], metal: Metal | null): string | null {
-  const plain = labels.find((label) => detectMetal(label) === null) ?? null;
-  if (metal === null) return plain;
-  return labels.find((label) => detectMetal(label) === metal) ?? plain;
+export function typeName(label: string): string {
+  return cleanText(label).normalize("NFC").replace(/\s+/g, " ").trim();
 }
 
 /**
- * The catalogue label for an item text, or null. Labels are cleaned like the
- * text, so "Silver Chain" and "Gold Chain" both mean "chain"; the item's
- * metal chooses between them. A label that names another metal never matches.
+ * The form in which two item type labels are compared, everywhere: staging,
+ * the catalogue lookup, the screens, the commit and undo. Case, spacing and
+ * the Unicode form (कड़ी with one or two code points) do not matter. The one
+ * comparison of type names: never compare labels any other way.
  */
+export function labelKey(label: string): string {
+  return typeName(label).toLowerCase();
+}
+
+/** The shop's catalogue with each name once (labelKey), and the names it holds more than once. */
+export type CatalogueIndex = {
+  /** The types used, in catalogue order: one per labelKey. */
+  types: CatalogueItemType[];
+  /** labelKey → the type used for it. */
+  byKey: ReadonlyMap<string, CatalogueItemType>;
+  /** labelKeys written more than once in the catalogue ("Nath Set" and "Nath  Set"). */
+  duplicates: ReadonlySet<string>;
+};
+
+/**
+ * One type per name. When the catalogue writes a name more than once, the
+ * standard type is used, else the first in the order given: callers read the
+ * catalogue oldest first (createdAt, then id), so the choice is the same on
+ * every run, in staging and in the commit.
+ */
+export function indexCatalogue(catalogue: readonly CatalogueItemType[]): CatalogueIndex {
+  const ordered = [...catalogue.filter((type) => type.isDefault), ...catalogue.filter((type) => !type.isDefault)];
+  const byKey = new Map<string, CatalogueItemType>();
+  const duplicates = new Set<string>();
+  const types: CatalogueItemType[] = [];
+  for (const type of ordered) {
+    const key = labelKey(type.label);
+    if (key === "") continue;
+    if (byKey.has(key)) {
+      duplicates.add(key);
+      continue;
+    }
+    byKey.set(key, type);
+    types.push(type);
+  }
+  return { types, byKey, duplicates };
+}
+
+/** The catalogue label written like `label` (labelKey), or null. A name the catalogue holds twice gives the type indexCatalogue uses. */
+export function findLabel(label: string, catalogue: readonly CatalogueItemType[]): string | null {
+  const wanted = labelKey(label);
+  if (wanted === "") return null;
+  return indexCatalogue(catalogue).byKey.get(wanted)?.label ?? null;
+}
+
+/** A text as spelled, for telling apart catalogue types that mean the same: bracket codes, metal words, numbers and pair words left out. */
+function spelling(text: string): string {
+  return labelKey(
+    cleanItemText(text)
+      .split(/\s+/)
+      .filter((word) => !PAIR.has(wordForm(word)))
+      .join(" "),
+  );
+}
+
+/** The catalogue's answer for an item text: one label, several that fit equally (a tie), or nothing. */
+export type CatalogueMatch = { label: string } | { tie: string[] } | null;
+
+/**
+ * Among labels that mean the same type: the one for this metal, else the one
+ * that names no metal. When several are left, the one spelled like the text
+ * ("payal" → "Payal" rather than "Anklet"); otherwise nothing is guessed: a tie.
+ */
+function pickLabel(labels: readonly string[], metal: Metal | null, text: string): CatalogueMatch {
+  const plain = labels.filter((label) => detectMetal(label) === null);
+  const named = metal === null ? [] : labels.filter((label) => detectMetal(label) === metal);
+  const level = named.length > 0 ? named : plain;
+  if (level.length === 0) return null;
+  if (level.length === 1) return { label: level[0] as string };
+  const wanted = spelling(text);
+  const exact = level.filter((label) => spelling(label) === wanted);
+  return exact.length === 1 ? { label: exact[0] as string } : { tie: [...level] };
+}
+
+/**
+ * The catalogue match for an item text. Labels are cleaned like the text, so
+ * "Silver Chain" and "Gold Chain" both mean "chain"; the item's metal chooses
+ * between them. A label that names another metal never matches. Two types that
+ * still fit equally ("Anklet" and a shop's "Payal" for "पायल") are a tie.
+ */
+export function catalogueMatch(
+  text: string,
+  catalogue: readonly CatalogueItemType[],
+  metal: Metal | null = null,
+): CatalogueMatch {
+  const key = typeKey(text);
+  if (key === "") return null;
+  return pickLabel(
+    indexCatalogue(catalogue)
+      .types.filter((type) => typeKey(type.label) === key)
+      .map((type) => type.label),
+    metal,
+    text,
+  );
+}
+
+/** The catalogue label for an item text, or null (no match, or a tie). */
 export function matchCatalogue(
   text: string,
   catalogue: readonly CatalogueItemType[],
   metal: Metal | null = null,
 ): string | null {
-  const key = typeKey(text);
-  if (key === "") return null;
-  return pickByMetal(
-    catalogue.filter((type) => typeKey(type.label) === key).map((type) => type.label),
-    metal,
-  );
+  const match = catalogueMatch(text, catalogue, metal);
+  return match !== null && "label" in match ? match.label : null;
 }
 
 /**
- * A type to pre-select in the Item setup table: when exactly one catalogue
+ * A type to pre-select on the Item types step: when exactly one catalogue
  * type is named by a word of the text ("लेडीज अंगूठी" -> Ring), or hinted by
- * one ("Tops" -> Earrings). Only a suggestion: the owner confirms it.
+ * one ("Tops" -> Earrings). Only a suggestion: the owner confirms it. None
+ * when two catalogue types fit equally.
  */
 export function suggestType(
   text: string,
@@ -155,12 +236,13 @@ export function suggestType(
     if (hint !== undefined) words.add(hint);
   }
   const byKey = new Map<string, string[]>();
-  for (const type of catalogue) {
+  for (const type of indexCatalogue(catalogue).types) {
     const key = typeKey(type.label);
     if (key === "" || key.includes(" ") || !words.has(key)) continue;
     byKey.set(key, [...(byKey.get(key) ?? []), type.label]);
   }
   if (byKey.size !== 1) return null;
   const [labels] = [...byKey.values()];
-  return labels ? pickByMetal(labels, metal) : null;
+  const match = labels ? pickLabel(labels, metal, text) : null;
+  return match !== null && "label" in match ? match.label : null;
 }
