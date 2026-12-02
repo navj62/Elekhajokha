@@ -8,7 +8,8 @@
 //    customers-only file is in exactly one, and every pledge's customer exists;
 //  - references are unique, counts match the lists, and a second run of the
 //    same input gives the same result.
-// Pure: no database. No new dependency (a small seeded generator).
+// Pure: no database. No new dependency (a small seeded generator). About 2 s
+// on its own; its time limit leaves room for a full parallel `npm test`.
 
 import { describe, expect, it } from "vitest";
 import type { FieldKey, Layout } from "../../../lib/import/ai/fields";
@@ -187,8 +188,9 @@ function tally(lists: readonly (readonly number[])[]): Map<number, number> {
   return counts;
 }
 
-function checkCase(seed: number): void {
-  const { result, again, rowNumbers, changes } = runCase(seed);
+function checkCase(seed: number): Case {
+  const found = runCase(seed);
+  const { result, again, rowNumbers, changes } = found;
   const where = `seed ${seed}`;
   const excluded = (n: number) => changes.exclusions?.get(n);
   const kept = rowNumbers.filter((n) => excluded(n) !== "ROW");
@@ -248,6 +250,7 @@ function checkCase(seed: number): void {
   expect(result.counts.unplacedItems, where).toBe(result.unplacedItems.length);
   const blockers = getImportBlockers(result);
   expect(blockers.blocked, where).toBe(blockers.errors + blockers.checks + blockers.openSteps + blockers.unplacedItems > 0);
+  return found;
 }
 
 const SEEDS = Array.from({ length: 400 }, (_, i) => 1000 + i);
@@ -257,8 +260,7 @@ describe("staging fuzz: random files lose and duplicate no rows", () => {
     const layouts = new Set<string>();
     const seen = { withPledges: 0, multiItemPledges: 0, unplaced: 0, rowExcluded: 0, itemExcluded: 0, itemSetup: 0, customersOnly: 0 };
     for (const seed of SEEDS) {
-      checkCase(seed);
-      const { result, changes, layout } = runCase(seed);
+      const { result, changes, layout } = checkCase(seed);
       layouts.add(layout);
       if (result.pledges.length > 0) seen.withPledges += 1;
       if (result.pledges.some((p) => p.items.length > 1)) seen.multiItemPledges += 1;
@@ -278,5 +280,5 @@ describe("staging fuzz: random files lose and duplicate no rows", () => {
     expect(seen.itemExcluded).toBeGreaterThanOrEqual(80);
     expect(seen.itemSetup).toBeGreaterThanOrEqual(100);
     expect(seen.customersOnly).toBeGreaterThanOrEqual(50);
-  });
+  }, 60_000);
 });
