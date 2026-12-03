@@ -209,6 +209,12 @@ describe.skipIf(!RUN)("import routes against import-dev", () => {
     });
     const saveMs = performance.now() - t;
 
+    // The Preview's page read, for comparison with the 2,000 distinct texts below (here: 2 Item types lines).
+    t = performance.now();
+    const page = await h.api.read(id, "?kind=PLEDGE&pageSize=50");
+    const pageMs = performance.now() - t;
+    expect(page.status).toBe(200);
+
     const limit = review.store.STAGE_TX.timeout;
     const ms = (value: number) => `${Math.round(value)} ms`;
     console.log(
@@ -220,10 +226,89 @@ describe.skipIf(!RUN)("import routes against import-dev", () => {
         `    load sheet, changes, shop context: ${ms(loadMs)}`,
         `    one staging run (CPU):             ${ms(stageMs)}`,
         `    save transaction:                  ${ms(saveMs)}  (limit ${limit} ms)`,
+        `  Preview page read (50 rows):         ${ms(pageMs)}`,
       ].join("\n"),
     );
     expect(await prisma.importRow.count({ where: { importId: id } })).toBe(rows.length);
     expect(saveMs).toBeLessThan(limit);
     expect(editMs).toBeLessThan(limit);
   }, 180_000);
+
+  // The Item types step's worst case: every row a different item text, so 2,000 lines stored in
+  // Import.staged (read by every import route) and one Save that answers all of them.
+  it("2,000 distinct item texts: the step's lines are read and all answered in one save", async () => {
+    const owner = await shop("types");
+    as(owner);
+    const letter = (n: number) => String.fromCharCode(97 + (n % 26));
+    const lines = Array.from({ length: 2000 }, (_, i) =>
+      h.line({
+        No: `T-${i + 1}`,
+        Name: `Person ${i % 1500} Test`,
+        Amount: String(1000 + i),
+        Item: `Item ${letter(i)}${letter(Math.floor(i / 26))}${letter(Math.floor(i / 676))} kind`,
+      }),
+    );
+    const ms = (value: number) => `${Math.round(value)} ms`;
+    const kb = (bytes: number) => `${Math.round(bytes / 1024)} KB`;
+    const stagedBytes = async (id: string) => {
+      const [found] = await prisma.$queryRaw<{ bytes: number }[]>`SELECT octet_length("staged"::text)::int AS "bytes" FROM "imports" WHERE "id" = ${id}`;
+      return found?.bytes ?? 0;
+    };
+
+    const uploaded = await h.api.upload(h.csv(lines));
+    expect(uploaded.status).toBe(201);
+    const id = String(uploaded.body.importId);
+
+    let t = performance.now();
+    const confirmed = await h.api.confirm(id, "ROW_PER_PLEDGE");
+    const confirmMs = performance.now() - t;
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body).toMatchObject({ counts: { pledges: 2000, items: 2000 } });
+    expect((confirmed.body.openQuestions as { id: string }[]).map((question) => question.id)).toContain("ITEM_SETUP");
+    expect(confirmed.body).not.toHaveProperty("itemTypeLines");
+    const bytesOpen = await stagedBytes(id);
+
+    // The Preview's page read: the lines are loaded from the database but left out of the reply.
+    t = performance.now();
+    const page = await h.api.read(id, "?kind=PLEDGE&pageSize=50");
+    const pageMs = performance.now() - t;
+    expect(page.status).toBe(200);
+    expect(page.body.stage).not.toHaveProperty("itemTypeLines");
+    const pageBytes = JSON.stringify(page.body).length;
+
+    // The Item types step's read.
+    t = performance.now();
+    const read = await h.api.read(id, "?itemTypes=1");
+    const readMs = performance.now() - t;
+    expect(read.status).toBe(200);
+    const stage = read.body.stage as { itemTypeLines: { key: string; cleaned: string; decided: string | null }[] };
+    expect(stage.itemTypeLines).toHaveLength(2000);
+    expect(stage.itemTypeLines.every((line) => line.decided === null)).toBe(true);
+    const readBytes = JSON.stringify(read.body).length;
+    const linesBytes = JSON.stringify(stage.itemTypeLines).length;
+
+    // One Save: half the lines to an existing type, half to a new type named as the step pre-fills it.
+    const itemTypes = Object.fromEntries(
+      stage.itemTypeLines.map((line, i) => [line.key, i % 2 === 0 ? { action: "MAP", label: "Ring" } : { action: "CREATE", label: line.cleaned }]),
+    );
+    t = performance.now();
+    const saved = await h.api.answers(id, { itemTypes });
+    const saveMs = performance.now() - t;
+    expect(saved.status).toBe(200);
+    expect(saved.body).not.toHaveProperty("itemTypeLines");
+    expect((saved.body.openQuestions as { id: string }[]).map((question) => question.id)).not.toContain("ITEM_SETUP");
+    expect((saved.body.itemTypeList as unknown[]).length).toBeGreaterThanOrEqual(1000);
+    const bytesSettled = await stagedBytes(id);
+
+    console.log(
+      [
+        `[import timing] 2,000 distinct item texts -> ${stage.itemTypeLines.length} Item types lines`,
+        `  Import.staged size:                 ${kb(bytesOpen)} open, ${kb(bytesSettled)} settled (the lines alone: ${kb(linesBytes)})`,
+        `  confirm mapping, whole request:     ${ms(confirmMs)}`,
+        `  Preview page read (50 rows):        ${ms(pageMs)}  (reply ${kb(pageBytes)})`,
+        `  Item types read (?itemTypes=1):     ${ms(readMs)}  (reply ${kb(readBytes)})`,
+        `  Save of 2,000 answers, whole request: ${ms(saveMs)}`,
+      ].join("\n"),
+    );
+  }, 240_000);
 });

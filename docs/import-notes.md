@@ -259,6 +259,18 @@ Owner decisions D1–D6 and A1–A12 are in `docs/import-feature.md` §3. Decisi
 
 **Measured**: staging 2,000 distinct item texts takes 146 ms (pure, no database, laptop; `tests/import/stage/itemTypesStep.test.ts` prints it).
 
+**Measured on import-dev, from a laptop** (`IMPORT_DB_TESTS=1 npx vitest run tests/import/import.db.test.ts -t "2,000"`; two runs, timings vary run to run):
+
+| | 2,000 rows, 2 item texts | 2,000 rows, 2,000 distinct item texts |
+|---|---|---|
+| `Import.staged` | a few KB of lines | 442 KB with every line open (397 KB of it the lines), 570 KB settled |
+| Preview page read, 50 rows | 1.7 s | 6.6 s, 10.2 s |
+| Item types read (`?itemTypes=1`, reply 400 KB) | – | 6.2 s, 8.1 s |
+| confirm mapping, whole request | 11.9 s | 12.0 s, 5.7 s |
+| one Save of all 2,000 lines, whole request | – | 13.4 s, 24.2 s (no transaction timeout) |
+
+Every import route reads `Import.staged` whole, so with many distinct texts every read carries the lines, even when the reply leaves them out. From a laptop that is the ~300 KB/s link (see Phase 4 above); not measured from `sin1`. If it is slow there too: have Postgres leave the lines out of the plain read (`"staged" #- '{stage,itemTypeLines}'`), no column change needed; or store them in their own column (a schema change).
+
 ### Known edge cases (accepted)
 
 - **A type created in the app in the same instant as the commit inserts it, in a different case** ("payal" while the import inserts "Payal") is not caught: the unique index on `(userId, label)` is exact. An exact same label is linked (`ON CONFLICT`). Closing it needs a change on main (the item-types route, or a case-insensitive index).
