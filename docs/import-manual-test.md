@@ -59,20 +59,45 @@ Expected numbers are the owner-confirmed ones in `docs/import-samples.md` ("Stag
 
 ## 4. Questions
 
-Sample 1 before any answer: **7 steps, 31 decisions** (region, single weight column, purity, rate unit, compounding, Item setup (10 lines), Possible duplicate people (12 names)).
+Sample 1 before any answer: **7 steps, 31 decisions** (region, single weight column, purity, rate unit, compounding, Item types (10 open lines, 14 decisions), Possible duplicate people (12 names)). The Item types are settled on their own step (4b).
 
 - [ ] The header shows "7 steps left · 31 decisions" and the questions one at a time ("Question 1 of 5"), with the arrows to move between them.
 - [ ] **Nothing is pre-selected** in any question.
 - [ ] Region: choose "One region for all customers"; a text box appears; **Save answer** with it empty says "Type a value first."; type a town, save. The next question shows; the step count drops.
 - [ ] Rate: "Per month" → saved. Compounding: "No compounding (simple interest)" → saved.
 - [ ] Purity: "One purity for gold and one for silver"; type `22K` → "Type a purity for gold and for silver…"; type 91.6 and 80 → saved.
-- [ ] **Item setup:** no line has a type or metal chosen, **except** a "tops" line, which shows Earrings marked **Suggested**. Choose types and metals for a few lines, press **Save item setup (N choices)**: those lines leave the table, your choices on the other lines stay.
-- [ ] Choose "Create new type “…”" on one line, save: in the preview the item's type is that new name (created at import).
 - [ ] **Possible duplicate people:** nothing chosen. Decide one line by hand. Then **Set the N undecided lines to: Same person** → a sheet lists the names it will merge → **Set to Same person**: the lines are filled but **not saved** (the count on the Save button changes). Change one line back to "Different people", then **Save decisions**.
 - [ ] **Double tap**: press **Save decisions** twice quickly. DevTools Network shows **one** PATCH `/answers`; the buttons are disabled and "Updating…" shows while it runs.
-- [ ] Answer everything; "No questions left." shows with **Go to preview**.
+- [ ] Answer everything here; the header says "Item types: N decisions left on the Item types step." and the button reads **Next: item types**.
 
 Repeat quickly with sample 4 (`4_messy_ledger_hindi.xlsx`, header on row 5): **8 steps, 37 decisions** before answers, including the duration question with "Periods of 15 days" first.
+
+## 4b. Item types (desktop)
+
+Sample 1 after the questions above (purity: choose **Purity for each item type and metal** this time). Then sample 4.
+
+- [ ] The step buttons read Columns · Questions · **Item types (N)** · Preview. **Preview** is greyed out with "Preview opens once the item types are settled." under the buttons. Typing `?step=preview` in the address bar still opens Item types.
+- [ ] Sample 1 has **13 lines**; the filter starts on **Needs a choice** (10). **All** shows 13, **Matched automatically** shows the 5 the app matched itself (चैन, एरिंग जोड़ी, ब्रेसलेट, पायल जोड़ी, Ring), each with the chip and its type.
+- [ ] A line's title is the text as first written in the file (e.g. "सोना टॉप्स जोड़ी १"), with "and 1 other spelling" where two spellings fold into it, its row count and up to 3 file rows ("rows 4, 9, 15 and more").
+- [ ] The "tops" line shows **Existing type: Earrings** with **Suggested**; no other line has a type chosen; no metal is chosen anywhere.
+- [ ] **Search** "चैन" or "CHAIN": only the chain line. Clear the search.
+- [ ] **Keyboard only** (no mouse): Tab to a line's **Existing type**, press Space; Tab to the picker, press ↓: it opens with a search box. Type "ear": only Earrings. ↓/↑ move, Home/End jump, Enter chooses it and the focus is back on the picker button. Open it again and press Escape: closed, nothing changed. Tab out of an open picker: it closes.
+- [ ] **New type**: on the "Hasli" line press **New type**: the name box holds "Hasli". Change it to "chain": the note "Joins existing type: Chain" shows. Change it back to "Hasli".
+- [ ] Give two lines the same new name in different case ("Jhumka" and " jhumka "): both say "Same new type as 1 other line". The picker of a third line lists "Jhumka" under **New in this import**.
+- [ ] Clear a name: "Type a name for the new type." under it; type 51 characters: "Item type names can be at most 50 characters." Press **Save item types**: "Fix the lines marked below before saving." and the line has a red border. Fix it.
+- [ ] Change the automatic "पायल" line to **New type** "Payal".
+- [ ] **Unsaved warning**: with changes not saved, press the **Questions** step button: "Leave without saving?" with the number of changes. **Stay on this step** keeps everything. Press the back arrow (top left): same sheet. Reload the page: the browser asks whether to leave.
+- [ ] Press **Save item types (N changes)**: DevTools Network shows **one** PATCH `/answers`. The lines leave "Needs a choice" as answered; "Not saved" is 0.
+- [ ] Rename one of the two "Jhumka" lines to "Jhumki" (not saved yet): it says "1 other line uses “Jhumka”. It keeps that name."
+- [ ] Choose the metals, then fill the **Purity** card (one box per type and metal, e.g. "Jhumka · Gold"); Save. "All item types are settled." shows with **Go to preview**, and the Preview button is enabled.
+- [ ] **Suggestions only when seen** (needs more than 50 lines): copy `samples/1_php_ledger_export.csv`, change the item names of 55 rows to "Item 1" … "Item 55" and the last row to "Tops", upload it. Page 1 of 2. Without opening page 2, choose one type and Save: the "Tops" line on page 2 still says Suggested and is still open. Open page 2, go back, Save: "Tops" is stored as Earrings.
+- [ ] **Row's own type**: in the Preview, open a pledge, its **Item type** picker lists Standard types, Your types and **New in this import** (e.g. Jhumka). Choose "Jhumka" for one item and save: it shows **Set on this row**; the item name below is still the file's text. On the Item types step its line says "1 row has its own type set in the preview. It keeps it." Change that line to another type and save: the row keeps Jhumka.
+- [ ] Choose for a row a type whose metal has no purity yet (e.g. a silver item → a new type): the sheet says "Set the purity for … on the Item types step." with **Go to item types**, and you stay in the Preview. Reload: the page opens on Item types and the Preview is locked until the purity is filled.
+- [ ] **Use the Item types step's choice** on that row: it follows its line again. **Edit item types** opens the step.
+- [ ] **Type created in the app meanwhile**: in another tab, Profile → item types → add "jhumki". Back in the import, save any change: the "Jhumki" line says "Joins existing type: jhumki". After the import, Profile lists **one** jhumki.
+- [ ] Sample 2 (customers only): no Item types step button.
+- [ ] Undo the import (step 7): "Jhumka" (created by the import, used by nothing else) is removed; "jhumki" (yours) stays.
+- [ ] (If an import was left in review before this change) open it: it opens on the step with its earlier answers. A row whose earlier type edit is not in the list says "This item type is not in the list any more. Choose another."
 
 ## 5. Preview
 

@@ -230,6 +230,46 @@ Decisions made while building:
 
 **Not verified by Claude:** the screens were not clicked through in a browser (signing in through Clerk is not possible in the session). Typecheck, tests, strict lint and the build pass; the click-through is `docs/import-manual-test.md`.
 
+## Item types step (2026-12-02/03)
+
+Owner decisions D1–D6 and A1–A12 are in `docs/import-feature.md` §3. Decisions made while building, not covered there:
+
+**Staging** (`lib/import/stage/itemType.ts`, `itemTypes.ts`, `items.ts`)
+- `typeName` is the stored spelling of a type name (`cleanText`, NFC, inner whitespace collapsed, trimmed); `labelKey` = `typeName` in lower case. One chain, so a zero-width space or NBSP inside a name now compares as a space.
+- `indexCatalogue`: one type per name. When the shop's list writes a name twice ("Nath Set", "Nath  Set"), the standard type is used, else the oldest (catalogue read `isDefault desc, createdAt asc, id asc`, in staging and in the commit). Before, staging took whichever came first in an unordered read and the commit the last: they could disagree.
+- Types are settled once every item is built (`settleItemTypes`), because a line's type can be a new type another line names. The issue order on an item is kept as before (a type problem after the metal problem, before the weights).
+- A row's line is always the line of its **file** text. An edit of `item.itemType` is the row's own type (read against the shared list by `labelKey`, never through synonyms); an edit of `item.itemName` changes only the name. Before, an item-type edit was read as text (a new type "Payal" on a row would have been read as Anklet) and, with one description column, also replaced the item name.
+- A text lost in export (`?????`) on a row that has its own type: the error moves to the item name (the type is fixed, the name is still lost).
+- New types are created only when at least one item uses them (as before). A new type's spelling is the first item built that uses it (as before); lines are listed by their first sheet row.
+- The `ITEM_SETUP` question no longer carries `itemRows`; it keeps the counts and `purityRows`. Its message text is unchanged (no screen shows it).
+
+**API** (`lib/import/review/`)
+- Names: 1–50 characters after `typeName` (the app's rule); control characters refused (the app has no character rule; a NUL would fail in Postgres there and here). Answer keys up to 1,000 characters (long item texts).
+- An existing type (`MAP`) is checked against the shared list after the change, before anything is saved: 400 `UNKNOWN_ITEM_TYPE` with its own text. A new type named in the same request counts.
+- A row's item type: a name in the shared list (400 `UNKNOWN_ITEM_TYPE` otherwise), never blank (400 `VALIDATION`), `reset` goes back to the step.
+- The lines are stored in `Import.staged` but sent only on `GET …?itemTypes=1`; change replies leave them out. An import staged before the step gets its lines worked out on read (a staging run, nothing saved) until its next change (A2).
+
+**Commit** (`lib/import/commit/store.ts`): new types are inserted with `ON CONFLICT ("userId", label) DO NOTHING` and read back: a label the app writes in the same instant is linked, not a failed chunk. `finish` empties the lines and the list in the kept `staged` JSON (they hold the file's texts).
+
+**Screens**: the Save button sits in the shared bottom action bar (`StickyActions`, as the preview's Import). The leave warning reads the step's unsaved count through a ref the step registers; the browser's own prompt covers reload and close. "Seen" lines (A12) are the page on screen plus every page the owner left.
+
+**Fuzz test** (`tests/import/stage/fuzz.test.ts`, added before this change at the owner's request): 400 fixed-seed random files across every layout, random answers, exclusions, edits (including item-type edits) and placements. Checks: every kept row is in exactly one pledge or one unplaced item, gives exactly one item unless the item is excluded, is in at most one customer; counts match the lists; a second run gives the same result; coverage floors so it cannot pass vacuously. Passed on the code before the change, after the staging change, and at the end.
+
+**Samples unchanged**: every sample's stage output (counts, blockers, questions, notices, every customer, pledge and item with its issues) was saved before the change and compared value by value after the staging commit and at the end: no difference (JSON key order inside an item differs: the type is now set after the weights). The fixture answers built from the new lines equal those the old Item setup rows gave.
+
+**Measured**: staging 2,000 distinct item texts takes 146 ms (pure, no database, laptop; `tests/import/stage/itemTypesStep.test.ts` prints it).
+
+### Known edge cases (accepted)
+
+- **A type created in the app in the same instant as the commit inserts it, in a different case** ("payal" while the import inserts "Payal") is not caught: the unique index on `(userId, label)` is exact. An exact same label is linked (`ON CONFLICT`). Closing it needs a change on main (the item-types route, or a case-insensitive index).
+- **Record ids `type:<label>`** keep the type name in `imported_records`, also after undo (listed in `docs/import-open-items.md`, Phase 7).
+- **Purity pairs typed for a new type that is then renamed** stay in the stored answer unused; the new name's pair is asked again.
+- **A line matched automatically to metal-named types** (a shop with "Gold Chain" and "Silver Chain" only) shows both; an answer on that line applies to all its rows whatever their metal.
+- **Browser back / forward inside the app** is not intercepted by the leave warning (the step buttons, the back link, reload and close are).
+- **An old in-review import with an item-name edit on a one-column file**: the edit now changes only the name; the row stays on the line of its file text (A10).
+- **A shop type that means the same as a standard one** (a custom "Payal" beside "Anklet") makes later files ask more often: a text spelled neither way (पायल) is a tie and left open (A7).
+- **Pre-filled new names keep pair words and abbreviations** ("टॉप्स जोड़ी", "भ. कड़ा", "मंगलसूत्र मणी माला में"): the cleaned text drops metal words, numbers and bracket codes only. Left as is for the owner's decision (examples in the phase summary).
+
 ## 2,000-row timings measured 2026-11-28/29 (over the 15 s test limit; not a verdict)
 
 Measured from the developer laptop while the import-dev database was slow, so these figures say more about the link to the database than about the code. The tests' limit is half the 30 s transaction timeout (15 s).
@@ -280,3 +320,4 @@ Found in the verification reviews; none changes a confirmed number. Phase 4/5 sh
 - `rm -rf .next` was not run after the Phase 6 migration (the command was not permitted in the session). Clear it before the next `next dev`.
 - `components/ui/ThemedSelect.tsx`: the trigger is a `div` with `onClick`, so the select cannot be opened from the keyboard and has no button role or expanded state for screen readers. The import screens use it as the brief requires. Not touched (shared component).
 - `components/ui/ThemedDatePicker.tsx:154`: the "today" highlight compares with `new Date().toISOString().slice(0, 10)`, which is yesterday between 00:00 and 05:30 IST. Display only: the value it sends is built from local date parts and is correct. Not touched (shared component).
+- `app/api/item-types/[id]/route.ts` (DELETE) removes a custom item type without checking whether a pledge item or an inventory item uses it. The import copes (a deleted type re-opens its line, or stops the commit by name), but the app lets a used type disappear from the list. Not touched.

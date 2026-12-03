@@ -91,16 +91,18 @@ All text is English. Owner decision: the import screens stay English-only for no
 | `N` answer(s) you gave about this file's values will be asked again. Your row changes and exclusions are kept. | Warning sheet text | UI |
 | Keep the old columns / Change columns | Warning sheet buttons | UI |
 
-## 4. Questions (`components/import/QuestionsStep.tsx`, `ItemSetupTable.tsx`, `PeopleTable.tsx`)
+## 4. Questions (`components/import/QuestionsStep.tsx`, `PeopleTable.tsx`)
 
 ### Screen texts (UI)
 
 | Text | Where |
 |---|---|
-| Columns · Questions (`N`) · Preview · Import · Summary | Step buttons (`lib/import/ui/steps.ts`) |
+| Columns · Questions (`N`) · Item types (`N`) · Preview · Import · Summary | Step buttons (`lib/import/ui/steps.ts`); Item types only when the file has items |
+| Preview opens once the item types are settled. | Under the step buttons while the Preview is locked (`steps.ts`) |
 | `N` step(s) left · `M` decision(s) / No questions left. | Header |
 | `N` question(s) sit(s) on single rows: answer it/them in the preview. | Header, when row questions exist |
-| Go to preview | Button |
+| Item types: `N` decision(s) left on the Item types step. | Header, while the Item types step has open lines |
+| Next: item types / Go to preview | Button (Next: item types when the file has items) |
 | Question `i` of `n` · Previous question · Next question | Question card |
 | Affects `N` row(s) | Under a question |
 | Region for all customers · Address for all customers · Interest rate (% per year) | Typed answer labels |
@@ -108,13 +110,6 @@ All text is English. Owner decision: the import screens stay English-only for no
 | Gold purity / Silver purity · Percent, e.g. 91.6 / Percent, e.g. 80 | Default purity inputs |
 | Save answer | Button |
 | Type a value first. · At most `N` characters. · Type a number, for example 24 or 18.5. · Type a purity for gold and for silver, for example 91.6 and 80. · Choose an answer first. | Typed-answer problems (`lib/import/ui/answerOptions.ts`) |
-| Item setup | Table title |
-| These item names are not in your list of item types yet. Choose the type each one is, or create it as a new type. Choose the metal where the file does not say. | Table text |
-| `N` row(s) · Item type · Suggested · Choose a type · Standard types · Your types · New · Create new type “`text`” · Metal · Gold · Silver | Table line |
-| This name is longer than 50 characters, so it cannot become a new type. Choose an existing type. | Long item text |
-| Purity for each item type and metal (percent, e.g. 91.6) · `<type>` · Gold/Silver | Purity rows |
-| Item type names can be at most 50 characters. · Type each purity as a number, for example 91.6. | Table problems (`answerOptions.ts`) |
-| Save item setup / Save item setup (`N` choice(s)) | Button |
 | Possible duplicate people | Table title |
 | Decide for each name whether the rows are one person. Until you decide, rows with the same name and town stay one customer, and names in different towns stay separate. | Table text |
 | Written with different towns · Written with different addresses · Written with different mobile numbers · Already one of your customers · `N` row(s) | Table line |
@@ -143,13 +138,50 @@ All text is English. Owner decision: the import screens stay English-only for no
 | Which unit is "`<word>`"? | Grams · Kilograms · Milligrams | `stage/items.ts` |
 | The file has one weight column. Use it as both gross and net weight? | Yes, use it as both · No, I will enter the net weight | `stage/items.ts` |
 | The file has no purity column. How should purity be set? | One purity for gold and one for silver · Purity for each item type and metal | `stage/items.ts` |
-| Set up the items in this file: choose the item type and the metal where the file does not say. | (Item setup table) | `stage/stage.ts` |
+| Set up the items in this file: choose the item type and the metal where the file does not say. | (the Item types step's question; not shown on any screen) | `stage/stage.ts` |
 | These names appear more than once with different details, or match a customer you already have. Decide each one: same person or different, link or new. | (Possible duplicate people table) | `stage/stage.ts` |
 
 ### Notices (Stage, `stage/stage.ts`)
 
 - `N` photo value(s) is/are not https links (for example file names) and was/were not imported.
 - `N` row(s) look(s) like several items in one cell. Each is kept as one item; edit it/them in the preview.
+
+## 4b. Item types (`components/import/ItemTypesStep.tsx`, `TypePicker.tsx`, `lib/import/ui/itemTypeDrafts.ts`, `typePicker.ts`)
+
+Owner decisions D1–D6, A1–A12 (`docs/import-feature.md` §3). All UI.
+
+| Text | Where |
+|---|---|
+| Item types | Card title |
+| Each line is one item name from your file. Choose the type it is: one you already have, or a new type. Then choose the metal where the file does not say, and the purity for each type and metal. | Card text |
+| All item types are settled. · Go to preview | When nothing is open |
+| Search item names | Search box label |
+| Needs a choice (`N`) · All (`N`) · New types (`N`) · Matched automatically (`N`) · Not saved (`N`) | Filters |
+| No lines match. | Empty list |
+| `<text as first written>` · and `N` other spelling(s) | Line title |
+| `N` row(s) · row(s) 4, 9, 15 and more | Line rows |
+| Needs a choice · Suggested · Matched automatically · Not saved | Line chips |
+| `<Gold Chain, Silver Chain>` | Under a line matched automatically to one type per metal |
+| Existing type · New type | Line choice |
+| Choose a type | Picker, nothing chosen |
+| Name of the new type · At most 50 characters. The item name stays as written in the file. | New type name, label and hint (pre-filled with the cleaned text) |
+| Joins existing type: `<Chain>` | Note: the name is a type the shop has |
+| Same new type as `N` other line(s) | Note: another line gives the same name |
+| `N` other line(s) use(s) “`<name>`”. It/They keep(s) that name. | Note: while renaming a name other lines share |
+| Your list has more than one type named “`<Nath Set>`”. This one is used. | Note: the shop's list writes the type twice |
+| More than one of your types fits this name: `<Anklet, Payal>`. Choose one. | Note: twin types (A7) |
+| `N` row(s) has/have its/their own type set in the preview. It/They keep(s) it. | Note: rows with their own type (A1) |
+| Every row of this name has its own type set in the preview, so this line needs no choice. | Note: every row has its own type |
+| Metal · Gold · Silver | Metal choice |
+| Purity · Purity for each item type and metal (percent, e.g. 91.6) · `<type>` · Gold/Silver | Purity card |
+| Answer “How should purity be set?” on the Questions step first. · Open the questions | Purity card, while the purity question is open |
+| Type a name for the new type. · Item type names can be at most 50 characters. | Line problems |
+| Fix the lines marked below before saving. · Type each purity as a number, for example 91.6. | Save problems |
+| Save item types · Save item types (`N` change(s)) | Bottom bar button |
+| Page `i` of `n` · Previous page · Next page | Paging |
+| Type to search · Standard types · Your types · New in this import · No type matches. · Showing 100 of `N`. Type to narrow the list. | Type picker |
+| Leave without saving? · You have `N` unsaved change(s) on the Item types step. They are lost if you leave now. · Stay on this step · Leave without saving | Leaving the step with unsaved choices (`ImportFlow.tsx`) |
+| That item type is not in the list any more. Choose again. | Server (`UNKNOWN_ITEM_TYPE`), also a local text |
 
 ## 5. Preview (`components/import/PreviewStep.tsx`, `RowSheet.tsx`)
 
@@ -160,6 +192,7 @@ All text is English. Owner decision: the import screens stay English-only for no
 | Problems · Needs your check · Open questions · Items to place | Count tiles |
 | Fix, answer or exclude these before you import. Rows you exclude are left out of the import. | When blocked |
 | Open the questions | Link, when file-wide questions are open |
+| Open the item types | Link, when the Item types step has open lines |
 | Nothing is left to fix. Check the rows, then import. | When not blocked |
 | `N` customers (`N` linked to customers you have) · `N` pledges · `N` items · `N` rows excluded | Totals line |
 | Customers (`N`) · Pledges (`N`) · Items to place (`N`) · Excluded (`N`) | Tabs |
@@ -180,7 +213,9 @@ All text is English. Owner decision: the import screens stay English-only for no
 | Pledge · Item `i` of `n` · file row `N` | Row sheet sections |
 | In the file: `<value>` | Under an edited or normalized value |
 | Needs your check: `<message>` | Check issue |
-| Not set · Choose a type · Male / Female / Other · Active / Released / Sold · Monthly / Half-yearly / Yearly · Yes / No · Gold / Silver | Select values |
+| Not set · Male / Female / Other · Active / Released / Sold · Monthly / Half-yearly / Yearly · Yes / No · Gold / Silver | Select values |
+| Choose a type (type picker, as on the Item types step) · Set on this row · Use the Item types step's choice · Edit item types | Item type field |
+| Set the purity for `<Chain · Gold>` on the Item types step. · Go to item types | After a row's type is chosen whose type and metal have no purity yet |
 | Save changes / Save `N` change(s) | Row sheet button |
 | Exclude this customer — Their pledges in this file are excluded too. You can include them again under Excluded. | Exclude, customer |
 | Exclude this pledge — Its items are excluded too. If it is the customer's only pledge, the customer is left out as well. | Exclude, pledge |
@@ -201,6 +236,8 @@ All text is English. Owner decision: the import screens stay English-only for no
 Row questions: "This gold item weighs more than 5000 g. Is the weight in grams?" (Yes, it is in grams · No, I will correct it), "More than one mobile number in this cell. Which one should be used?" / "More than one mobile number next to this name. Which one should be used?" (the numbers), and the purity cell question (Karat (e.g. 22) · Fineness (e.g. 916) · Percent (e.g. 91.6)). Sources: `stage/items.ts`, `normalize/mobile.ts`, `normalize/purity.ts`, `stage/options.ts`.
 
 "Needs your check": "Same name and same pledge number `<n>` but a different `<town/address/mobile>`. Check whether this is the same person." (`stage/pledges.ts`).
+
+Row problem of the Item types step (`stage/itemTypes.ts`): This item type is not in the list any more. Choose another.
 
 Row problems (`normalize/*`, `stage/*`, `targetSchema.ts`): This field is required · Expected text · Expected a number · Expected a number, found Yes/No · Expected a name, found a number · Not a valid number · Number is too large or not valid · Negative amounts are not allowed · Unclear use of a comma in this number. Use a dot for decimals · Not a valid date · Not a real calendar date · Month name not recognised · Use the format YYYY-MM-DD · Date is in the future · Release date is before the pledge date · Not a valid interest rate · Interest rate must be greater than 0 · Enter a positive number such as 12500.50 · Must be greater than zero · Enter a whole number · Enter a whole number of days · Not a valid weight · No weight found in this cell · More than one number in this weight cell. Enter a single weight · A weight cannot be negative · This weight is in tola. Enter the weight in grams · Net weight cannot exceed gross weight · Not a valid purity · Purity must be greater than zero · Karat cannot be above 24 · Fineness cannot be above 1000 · Percent cannot be above 100 · Unknown metal. Use Gold or Silver · Choose the item type · Not a valid mobile number · The number is masked or incomplete, so it cannot be used · Enter a 10-digit Indian mobile number · No name found next to the mobile number · Aadhaar must be 12 digits · Use Yes or No · Enter a valid https:// link · This value was lost when the file was exported (only ? marks are left). Type the real value · The rows of this pledge have different values. Check which rows belong together · Pledge number `<n>` belongs to two customers. Choose which pledge this item belongs to. · The column "`<column>`" is a running number (1, 2, 3 ...), so it is not used as the pledge number. · A pledge needs at least one item · An ACTIVE pledge cannot have a release date · An ACTIVE pledge cannot have a sale price · Required when status is RELEASED · A RELEASED pledge cannot have a sale price · Required when status is SOLD · Not a valid value / Invalid input (schema fallback).
 
@@ -290,6 +327,7 @@ Offered on the imports list and in the header of the flow screen, only while the
 | NO_SUCH_QUESTION | This question was already answered or no longer applies. |
 | NOT_A_CANDIDATE | This item can only go into one of the pledges listed. |
 | LAST_ITEM | This is the pledge's only item. Exclude the pledge instead. |
+| UNKNOWN_ITEM_TYPE | That item type is not in the list any more. Choose again. (the server sends the same text) |
 | (any other) | Something went wrong. Try again. |
 
 Server text shown as sent for: MAPPING_IN_PROGRESS ("Your columns are still being read. This can take up to a minute."), UPLOAD_LIMIT, FILE_TOO_LARGE, NO_DATA_ROWS, parser codes, BLOCKED, OTHER_IMPORT_FAILED, COMMIT_FAILED ("The import stopped. Nothing was lost."; the stored message from the read route is shown in its place), UNDO_BLOCKED, UNDO_BUSY, NOT_LATEST_IMPORT, OTHER_IMPORT_IN_PROGRESS, STAGE_TIMEOUT.

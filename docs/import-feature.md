@@ -50,12 +50,30 @@ Read this whole file and `CLAUDE.md` before starting any phase. Work on **one ph
 | Photo values | A photo value that is not an `https://` link (e.g. a file name) is dropped; one file-wide notice says how many. No error, no question. |
 | Same name, same region, different address or mobile | One line of the **Possible duplicate people** table: same person / different. Same person → one customer, first address and mobile kept. Different → separate customers. Until answered the rows stay one customer (the same-name-same-region rule). Same name with different regions is a line of the same table; until answered they stay separate customers. |
 | Name matches an existing customer | Always asked, never guessed: one line per matched name in the same **Possible duplicate people** table: link to one of the matching customers, or create a new one. Linked customers are not validated or changed. |
-| Review tables count as one step | The **Item setup** table (each unmatched item text → type, metal, and purity when the purity mode is per type and the pair has no value yet) and the **Possible duplicate people** table each count as **one step** for the owner; each line inside is one **decision**. Both counts are reported (`counts.steps`, `counts.decisions`). |
+| Review tables count as one step | The **Item types** step (every item text → type, metal, and purity when the purity mode is per type and the pair has no value yet) and the **Possible duplicate people** table each count as **one step** for the owner; each open line inside is one **decision** (a line matched automatically is not one). Both counts are reported (`counts.steps`, `counts.decisions`). |
 | Blank or lost name | A row whose customer name is blank or lost in export (`?????`) gets its own staged customer carrying an error, plus its pledge. Never merged by guess. |
 | Unusable mobile | Mobile is optional, so unusable numbers (masked, incomplete) are **one file-wide question**: "N mobile numbers aren't valid. Import those customers without a mobile?" Yes → the customers are staged without a mobile and the original stays in `raw`. No → each stays an error on its row. A cell with two different valid numbers remains a question on its row. |
 | Tola | A weight written in tola is **one file-wide question**: how many grams is one tola in this file (11.664 g / 10 g), or the owner enters those weights in grams (each then an error to fill). Never converted by guess, never asked per row. |
 | Cash book | **Imported pledges write no `CashEntry`.** These loans were paid out in the past. |
-| Item types | Checked against the shop's `PledgeItemType` catalogue (`isDefault OR userId`), case-insensitively. **Unknown type → ask per type:** map to an existing type, or approve creating it as a new custom type for the shop. |
+| Item types | Settled on their own **Item types** step, before any row is fixed (owner decisions D1–D6, A1–A12 below, 2026-12-02). Checked against the shop's `PledgeItemType` catalogue (`isDefault OR userId`). Every distinct item text is one line: an **existing type** (from the shared list) or a **new type** under a name the owner can edit. A name equal to a type of the shop, or to another line's new name, joins that type (compared with `labelKey` only). New types are created in the shop's list at commit. |
+| D1 Item types step | One step, settled before row fixes. One line per distinct item text (grouped by the text's `typeKey`, A4), with row count and up to 3 example rows. Each line: "Existing type" (picker) or "New type" with an editable name. The "Suggested" hint is shown, marked Suggested, never applied without the owner. |
+| D2 Joining | An edited new-type name that matches a shop type, or another new type of this import, by `labelKey` joins that type, with a note on the line ("Joins existing type: Chain"); never a duplicate; the shop's own spelling is shown. |
+| D3 One list | The shop's types plus this import's new types are one list; every item type dropdown (Item types step, row sheet) reads it. |
+| D4 Purity | Per (type, metal): Gold Chain and Silver Chain stay separate. |
+| D5 Save and undo | New types are saved to the shop's list on import. Undo removes only types the import created and nothing else uses (pledges, inventory). Types that existed before, or that a line joined, are never removed. |
+| D6 Names | Names are edited only on the Item types step. A row's own type is chosen from the shared list, with an "Edit item types" link. |
+| A1 Row vs line | A type chosen on a row wins over its line; the line shows how many rows keep their own type; the row offers "Use the Item types step's choice". |
+| A2 Old imports | Imports in review before the step load as they are (answer format unchanged). A row's own type that is not in the shared list is an error on that row. |
+| A3 Every text | Every distinct text has a line, also those matched automatically ("Matched automatically"), which can be changed and are not decisions. |
+| A4 Grouping | Lines are grouped by `typeKey` (metal words, numbers, bracket codes, pair words dropped; synonyms merged). `labelKey` stays the one comparison of type names. |
+| A5 Order | Columns → Questions → Item types → Preview. The Preview is locked while a type, metal or purity line is open; Questions stay open. |
+| A6 Renaming | Renaming a line changes only that line; lines that gave the same name keep it. A new type of this import picked from the list is stored as that line's own name. |
+| A7 Twin types | When two shop types fit a text equally and the metal cannot decide, the one spelled like the text wins; otherwise the line stays open. |
+| A8 Big lists | 50 lines per page, search, filters; a searchable type picker that works fully by keyboard; choices kept across pages; a warning before leaving the step with unsaved choices. |
+| A9 Line text | Line title = the text as first written (+ "and N other spellings"); a new name starts from the cleaned text. |
+| A10 Item name | The item name stays as written in the file, whatever type is set on the step or on a row. |
+| A11 Purity from a row | A row choice that opens a purity line keeps the owner in the Preview, with a note; the lock applies when entering the Preview. |
+| A12 Suggestions | Save stores a suggestion only for lines that were on screen. |
 | Dates | **Backdate:** `Pledge.createdAt` = pledge date; a newly created `Customer.createdAt` = their earliest imported pledge date. Existing (linked) customers are not changed. Items follow the pledge route's convention (1 ms apart). |
 | Audit | Every imported pledge gets one `PledgeAudit` row with a **new `IMPORTED` action** (additive enum value). |
 | Traceability | `Import` and `ImportedRecord` tables, as `CLAUDE.md` requires. **No new columns on existing tables**, no text tags in `remark`. |
@@ -68,7 +86,7 @@ Read this whole file and `CLAUDE.md` before starting any phase. Work on **one ph
 | Discard | Discarding an uncommitted import deletes its parsed sheet, staged rows, edits and answers and keeps an empty record with status `DISCARDED`, so the daily upload limit cannot be bypassed. |
 | Excluding | An exclusion is a set of sheet rows. Excluding a customer excludes their rows and their pledges' rows. Excluding a pledge that is the customer's only row drops the customer too. Excluding one item of a pledge with several items drops only that item. |
 | Mapping change | When a confirmed mapping is replaced by a different one, row edits, exclusions, placements and row answers are kept. Every file-wide answer about a column's values is cleared and asked again: rate unit, date order, single weight column, duration unit, weight-unit words, tola, status words, invalid mobiles. |
-| Item hint: tops | tops / टॉप्स is pre-selected as **Earrings** in the Item setup table; the owner confirms it. It is a suggestion, never a match. |
+| Item hint: tops | tops / टॉप्स is pre-selected as **Earrings** on the Item types step (marked Suggested); the owner confirms it. It is a suggestion, never a match. |
 | Imported RELEASED / SOLD pledges | An imported `RELEASED` pledge stores status `RELEASED` and its release date only. Interest settled, amount received and the other release figures stay empty, and no `RELEASED` audit row is written. A `SOLD` pledge stores its sale price as given (no inventory item is created). `OVERDUE` is never imported. |
 | Commit limit | No separate daily limit on commits (the upload limit already bounds them). Only one import per shop can be committing at a time. |
 | Staged data after commit | When the commit finishes, the parsed sheet, staged rows, row changes and file answers are deleted in the same transaction. The import record keeps its counts; undo works from `ImportedRecord`. |
@@ -84,7 +102,7 @@ Read this whole file and `CLAUDE.md` before starting any phase. Work on **one ph
 
 ```
 Upload → Parse → AI mapping → Mapping review → Normalize + validate
-       → File-wide questions → Editable preview → Chunked commit → Summary + undo
+       → File-wide questions → Item types → Editable preview → Chunked commit → Summary + undo
 ```
 
 1. **Upload.** Check type (content, not just extension) and size; create an `Import` (status `UPLOADED`). Several sheets → ask which one.
@@ -93,7 +111,8 @@ Upload → Parse → AI mapping → Mapping review → Normalize + validate
 4. **Mapping review.** User sees each target field with chosen column, confidence and sample values; can change any; answers the AI's questions.
 5. **Normalize + validate.** Apply mapping in code, normalize (section 7), group rows into customers/pledges/items, validate with `targetSchema.ts`, check item types against the catalogue, store staged rows with their issues.
 6. **File-wide questions** (section 8).
-7. **Editable preview** (section 9).
+6b. **Item types** (section 3, D1–D6, A1–A12): every item text's type, then metal, then purity per type and metal.
+7. **Editable preview** (section 9), opened once the item types are settled.
 8. **Chunked commit** (section 10).
 9. **Summary + undo.**
 
@@ -170,7 +189,7 @@ Each returns `{ value }`, `{ value, fixed }`, or an issue.
 
 **File-wide:** sheet; layout if `UNSURE`; how to group item rows into pledges when there is no pledge number; missing rate; missing compounding; rate unit; ambiguous date order; unknown weight unit; each unknown item type (asked once per type, not per row). No region column → ask once: one region for all customers (typed by the owner), take it from each address (suggest the last part of the address, editable in the preview), or use the full address as the region. No address column → ask once: use the region as the address, or one address typed by the owner. No metal for an item type → one line of the Item setup table. No purity column → one question with two modes (one default per metal, or a table per item type and metal). One weight column → "Use it as both gross and net weight?". A days column whose values are all 1–12 → days, months, periods of N days (when the header has a number) or do not import.
 
-Each file-wide or per-column question is asked **once**, never once per row. Item types and metals are decided in the Item setup table, and "same person?" / link-or-create in the Possible duplicate people table: one step each. Mobiles that are not valid and tola weights are one question each.
+Each file-wide or per-column question is asked **once**, never once per row. Item types, metals and purity per type are decided on the Item types step, and "same person?" / link-or-create in the Possible duplicate people table: one step each. Mobiles that are not valid and tola weights are one question each.
 
 **Row-level (one step each):** ambiguous purity cell; more than one mobile in a cell; heavy gold item; anything the schema rejects that has a plausible fix (suggestion pre-selected).
 
@@ -183,6 +202,7 @@ Each file-wide or per-column question is asked **once**, never once per row. Ite
 - Errors on the cell with the message; questions inline with option buttons.
 - Filters: all / with problems / excluded; counts at the top.
 - Per-row **Exclude**. Excluding a customer excludes their pledges (show this before confirming).
+- A row's item type is chosen from the shared list (D3, D6); it wins over its line (A1). The Preview opens once the item types are settled (A5).
 - Import enabled only when included rows have no errors and no open questions.
 - Must work on phones and stay smooth at 2,000 rows (pagination or virtualization; ask me before adding a virtualization package).
 
@@ -194,7 +214,7 @@ Vercel functions here get at most 60 seconds, so commit runs as **several reques
 
 1. **Start:** re-stage with fresh shop data (customers and item types may have changed) and re-validate everything on the server; refuse with the blockers if any; switch status `IN_REVIEW → COMMITTING` with a compare-and-set (`updateMany` where status is `IN_REVIEW`, check count = 1). Only one `COMMITTING` import per shop: check inside a transaction that locks the `User` row. The lock is **`SELECT … FOR NO KEY UPDATE`**, not `FOR UPDATE`: the import paths (upload, AI limit, commit start, resume, undo) wait for each other either way, but `FOR UPDATE` would also hold back every foreign key to the user. A release, sale, payment or new pledge locks a pledge or customer first and reaches the `User` row after (its cash entry's foreign key); undo locks the `User` row first, so with `FOR UPDATE` they would deadlock and the owner's release could be the one cancelled. Import code only. Start is also refused while another import is `FAILED` (section 3), and answers 409 `CONFLICT` when an undo ended between its re-stage and its lock (the next start stages again).
 2. **Each chunk** (start with ~50 pledges, tune by measurement) in one transaction:
-   - create approved new item types (once), create or link customers, create pledges with items, one `PledgeAudit` `IMPORTED` row per pledge, and `ImportedRecord` rows;
+   - create approved new item types (once; find-or-create by `labelKey` for the shop, a label written by the app in the same instant is linked, not duplicated), create or link customers, create pledges with items, one `PledgeAudit` `IMPORTED` row per pledge, and `ImportedRecord` rows;
    - skip rows that already have `ImportedRecord` (resume and double-click safe);
    - computed fields exactly as the existing pledge route sets them (`metalContent`, Decimal sums for `netWeightOfGold/Silver`, `calculationVersion` from `CALCULATION_VERSION`); leave unset what the route leaves unset;
    - backdate `createdAt` (section 3); **no `CashEntry`, no `Transaction`**.

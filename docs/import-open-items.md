@@ -13,6 +13,7 @@
 - [ ] Item-types API (`app/api/item-types/route.ts`) only trims labels, and the unique index is exact, so a label differing only in inner spaces can be created as a duplicate; collapse inner spaces before the check.
 - [ ] ThemedSelect cannot be opened from the keyboard (`components/ui/ThemedSelect.tsx`; details in `docs/import-notes.md`, Phase 5 "Found, not fixed").
 - [ ] ThemedDatePicker highlights the wrong 'today' between 00:00 and 05:30 IST (`components/ui/ThemedDatePicker.tsx:154`; display only, the value it sends is correct).
+- [ ] Item-types API: deleting a custom type does not check whether it is used (`app/api/item-types/[id]/route.ts`); a case-only duplicate can still be created in the same instant as an import's insert.
 
 ## Preview setup for this branch
 
@@ -28,6 +29,8 @@
 
 - [x] The screens (`/import`, `/import/[id]`; see `docs/import-notes.md`, Phase 5).
 - [ ] Owner reviews all owner-facing messages: `docs/import-ui-texts.md`.
+- [ ] Owner reviews the Item types step texts (`docs/import-ui-texts.md`, "4b. Item types") and the pre-filled names of the samples (phase summary, 2026-12-03).
+- [ ] Owner runs `docs/import-manual-test.md` 4b (Item types, desktop).
 - [ ] Owner runs `docs/import-manual-test.md` on desktop and phone width, light and dark.
 - [x] Decided: the import screens stay English-only for now (Hindi after the demo), and the list gets a Discard action (built: the imports list and the flow screen header).
 
@@ -38,6 +41,7 @@
 ## Phase 7
 
 - [ ] 7-day retention cleanup job.
+- [ ] Retention: the `type:<label>` record ids in `imported_records` keep item type names after undo. Decide whether retention cleanup should clear them.
 - [ ] An overall time cap on undo and chunk retries within the 60 s limit.
 - [ ] `npm audit`.
 - [ ] Final Opus review, including the `parse.ts` zip checks and the raw SQL inserts.
