@@ -336,7 +336,7 @@ export default function CustomerDetailPage() {
   /* ---- Financial summary calculations ------------------------- */
   const totalLoan = customer?.pledges.reduce((s, p) => s + Number(p.loanAmount), 0) ?? 0;
   const repaid = customer?.pledges.filter((p) => p.status === "RELEASED").reduce((s, p) => s + Number(p.loanAmount), 0) ?? 0;
-  const outstanding = totalLoan - repaid;
+  const outstanding = customer?.pledges.filter((p) => isOpenPledgeStatus(p.status)).reduce((s, p) => s + Number(p.loanAmount), 0) ?? 0;
   const progressValue = totalLoan > 0 ? (repaid / totalLoan) * 100 : 0;
 
   /* ---- Bulk selection (ACTIVE or OVERDUE pledges) ------------- */
