@@ -161,10 +161,19 @@ export function NotificationBell() {
 
   const markAllRead = async () => {
     setMarkingRead(true);
-    await fetch("/api/notifications/read", { method: "PATCH" });
+    const prevAlerts = alerts;
+    const prevUnread = unreadCount;
     setAlerts((prev) => prev.map((a) => ({ ...a, isRead: true })));
     setUnreadCount(0);
-    setMarkingRead(false);
+    try {
+      const res = await fetch("/api/notifications/read", { method: "PATCH" });
+      if (!res.ok) throw new Error("mark all read failed");
+    } catch {
+      setAlerts(prevAlerts);
+      setUnreadCount(prevUnread);
+    } finally {
+      setMarkingRead(false);
+    }
   };
 
   const markOneRead = async (id: string) => {

@@ -172,7 +172,7 @@ export default async function CustomerPortalPage({
   });
 
   const activePledges = processedPledges.filter(
-    (p) => p.status !== "RELEASED"
+    (p) => p.status !== "RELEASED" && p.status !== "SOLD"
   );
 
   const totalDue = activePledges.reduce(

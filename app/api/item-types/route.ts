@@ -46,7 +46,11 @@ export async function POST(req: NextRequest) {
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
     const body = await req.json();
-    const label = String(body?.label ?? "").trim();
+    const label = String(body?.label ?? "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+      .replace(/\B\w/g, (c) => c.toLowerCase());
 
     if (!label) return NextResponse.json({ error: "Label is required" }, { status: 400 });
     if (label.length > 50) return NextResponse.json({ error: "Max 50 characters" }, { status: 400 });

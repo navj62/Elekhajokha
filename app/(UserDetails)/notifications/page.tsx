@@ -171,10 +171,16 @@ export default function NotificationsPage() {
 
   const markAllRead = async () => {
     setMarkingRead(true);
-    await fetch("/api/notifications/read", { method: "PATCH" });
-    setAlerts((prev) => prev.map((a) => ({ ...a, isRead: true })));
-    setUnreadCount(0);
-    setMarkingRead(false);
+    try {
+      const res = await fetch("/api/notifications/read", { method: "PATCH" });
+      if (!res.ok) throw new Error("mark all read failed");
+      setAlerts((prev) => prev.map((a) => ({ ...a, isRead: true })));
+      setUnreadCount(0);
+    } catch {
+      showToast("Couldn't mark all as read. Please try again.");
+    } finally {
+      setMarkingRead(false);
+    }
   };
 
   // Mark ONE alert read. This is `map`, not `filter`: reading a notification

@@ -24,6 +24,21 @@ export async function DELETE(_req: NextRequest, context: RouteContext) {
     if (!type) return NextResponse.json({ error: "Not found" }, { status: 404 });
     if (type.isDefault) return NextResponse.json({ error: "Cannot delete system default types" }, { status: 403 });
 
+    const [pledgeUseCount, inventoryUseCount] = await Promise.all([
+      prisma.pledgeItem.count({
+        where: { itemType: type.label, pledge: { customer: { userId: user.id } } },
+      }),
+      prisma.inventoryItem.count({
+        where: { itemType: type.label, ownerId: user.id },
+      }),
+    ]);
+    if (pledgeUseCount + inventoryUseCount > 0) {
+      return NextResponse.json(
+        { error: "IN_USE", message: "This item type is used by existing records and cannot be deleted." },
+        { status: 409 }
+      );
+    }
+
     await prisma.pledgeItemType.delete({ where: { id } });
 
     return NextResponse.json({ success: true });

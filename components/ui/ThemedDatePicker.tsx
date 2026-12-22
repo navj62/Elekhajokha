@@ -88,10 +88,10 @@ export function ThemedDatePicker({
     };
 
     const handleSelectToday = () => {
-        const today = new Date();
-        const formatted = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-        onChange(formatted);
-        setViewDate(new Date(today.getFullYear(), today.getMonth(), 1));
+        const todayIST = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+        onChange(todayIST);
+        const [y, m] = todayIST.split("-").map(Number);
+        setViewDate(new Date(y, m - 1, 1));
         setIsOpen(false);
     };
 
@@ -151,7 +151,7 @@ export function ThemedDatePicker({
                             const dayNum = i + 1;
                             const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
                             const isSelected = value === dateStr;
-                            const isToday = new Date().toISOString().slice(0, 10) === dateStr;
+                            const isToday = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) === dateStr;
 
                             return (
                                 <button
