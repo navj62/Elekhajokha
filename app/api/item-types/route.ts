@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
+import { normalizeItemTypeLabel } from "@/lib/normalizeItemTypeLabel";
 
 export async function GET() {
   try {
@@ -46,11 +47,7 @@ export async function POST(req: NextRequest) {
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
     const body = await req.json();
-    const label = String(body?.label ?? "")
-      .trim()
-      .replace(/\s+/g, " ")
-      .replace(/\b\w/g, (c) => c.toUpperCase())
-      .replace(/\B\w/g, (c) => c.toLowerCase());
+    const label = normalizeItemTypeLabel(String(body?.label ?? ""));
 
     if (!label) return NextResponse.json({ error: "Label is required" }, { status: 400 });
     if (label.length > 50) return NextResponse.json({ error: "Max 50 characters" }, { status: 400 });
