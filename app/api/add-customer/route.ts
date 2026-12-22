@@ -9,6 +9,7 @@ import { uploadImage } from "@/lib/upload";
 import { Gender } from "@prisma/client";
 
 import { randomUUID } from "crypto";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 /* ------------------------------------------------------------------ */
 /* Valid genders                                                      */
@@ -49,6 +50,7 @@ export async function POST(req: Request) {
 
         select: {
           id: true,
+          ...SUBSCRIPTION_SELECT,
         },
       });
 
@@ -58,6 +60,9 @@ export async function POST(req: Request) {
         { status: 404 }
       );
     }
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const userId = user.id;
 

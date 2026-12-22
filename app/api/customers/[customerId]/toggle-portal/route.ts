@@ -3,6 +3,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 type RouteContext = {
   params: Promise<{ customerId: string }>;
@@ -24,7 +25,7 @@ export async function PATCH(
 
     const user = await prisma.user.findUnique({
       where: { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
 
     if (!user) {
@@ -33,6 +34,9 @@ export async function PATCH(
         { status: 404 }
       );
     }
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const { customerId } = await context.params;
 

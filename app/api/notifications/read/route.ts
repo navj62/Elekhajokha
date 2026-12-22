@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 // ─────────────────────────────────────────────
 // PATCH /api/notifications/read
@@ -20,12 +21,15 @@ export async function PATCH(req: NextRequest) {
   // ── Resolve internal user ──
   const user = await prisma.user.findUnique({
     where: { clerkUserId },
-    select: { id: true },
+    select: { id: true, ...SUBSCRIPTION_SELECT },
   });
-  
+
   if (!user) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
+
+  const block = requireSubscription(user);
+  if (block) return block;
 
   // ── Parse body ──
   // Gracefully handle empty bodies without crashing

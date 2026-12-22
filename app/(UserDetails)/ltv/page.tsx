@@ -15,6 +15,7 @@ import {
   MAX_FORFEIT_BATCH, TIER_KEYS, selectAllShown, tierKey, type RiskTierKey,
 } from "@/lib/forfeitReview";
 import { cn } from "@/lib/utils";
+import SubscriptionGuard from "@/components/SubscriptionGuard";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                               */
@@ -344,6 +345,7 @@ export default function LtvPage() {
   }
 
   return (
+    <SubscriptionGuard featureName="LTV Monitor">
     <div className="max-w-[1200px] mx-auto pb-16 mt-4 font-sans text-[#2C2C2C]">
 
       {/* ── PAGE HEADER ── */}
@@ -823,5 +825,6 @@ export default function LtvPage() {
 
       <Toast />
     </div>
+    </SubscriptionGuard>
   );
 }

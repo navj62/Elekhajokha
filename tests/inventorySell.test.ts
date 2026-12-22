@@ -18,7 +18,15 @@ vi.mock("@clerk/nextjs/server", () => ({
 
 vi.mock("@/lib/prisma", () => {
   const prisma = {
-    user: { findUnique: async () => ({ id: "user_1" }) },
+    user: { findUnique: async () => ({
+      id: "user_1",
+      subscriptionStatus: "active" as const,
+      subscriptionEndDate: new Date("2099-01-01"),
+      subscriptionCreatedAt: new Date("2026-01-01"),
+      lastGraceExpiredAt: null,
+      isActive: true,
+      deletedAt: null,
+    }) },
     inventoryItem: {
       findFirst: async () => db.item,
       updateMany: db.updateMany,

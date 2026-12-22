@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
+import { requireSubscription } from "@/lib/requireSubscription";
 
 export async function GET() {
   try {
@@ -10,6 +11,9 @@ export async function GET() {
 
     const user = await prisma.user.findUnique({ where: { clerkUserId } });
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const tasks = await prisma.task.findMany({
       where: { userId: user.id },
@@ -36,6 +40,9 @@ export async function POST(req: Request) {
 
     const user = await prisma.user.findUnique({ where: { clerkUserId } });
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const body = await req.json();
     const { title, dueDate } = body;

@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import SubscriptionGuard from "@/components/SubscriptionGuard";
 import {
   Loader2, CheckCircle, ArrowLeft, Calendar,
   AlertTriangle, RefreshCw, Phone, MapPin, Info, Archive,
@@ -382,6 +383,7 @@ export default function ReleasePledgePage() {
   /* Main render                                                        */
   /* ================================================================ */
   return (
+    <SubscriptionGuard featureName="Release Pledge">
     <div className="max-w-[1200px] mx-auto pb-16 mt-4 font-sans text-[#2C2C2C]">
 
       {/* ── PAGE HEADER ── */}
@@ -755,5 +757,6 @@ export default function ReleasePledgePage() {
         </div>
       </div>
     </div>
+    </SubscriptionGuard>
   );
 }

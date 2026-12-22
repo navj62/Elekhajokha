@@ -46,6 +46,7 @@ import {
 } from "@/lib/reports/reportExport";
 import { parseRiskTiers } from "@/lib/reports/riskTierFilter";
 import { parseActiveColumnsParam } from "@/lib/reports/activeColumns";
+import { requireSubscription } from "@/lib/requireSubscription";
 
 const TABS: readonly ReportTab[] = ["active", "released", "customers"];
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -61,6 +62,9 @@ export async function GET(req: NextRequest) {
     const user = await prisma.user.findUnique({ where: { clerkUserId } });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const sp = req.nextUrl.searchParams;
     const tab = sp.get("tab") as ReportTab | null;

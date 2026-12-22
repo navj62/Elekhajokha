@@ -15,6 +15,12 @@ const db = vi.hoisted(() => ({
     defaultInterestRate: null as unknown,
     defaultAllowCompounding: null as boolean | null,
     defaultCompoundingDuration: null as string | null,
+    subscriptionStatus: "active" as const,
+    subscriptionEndDate: new Date("2099-01-01") as Date | null,
+    subscriptionCreatedAt: new Date("2026-01-01") as Date | null,
+    lastGraceExpiredAt: null as Date | null,
+    isActive: true,
+    deletedAt: null as Date | null,
   },
 }));
 
@@ -80,7 +86,18 @@ beforeEach(() => {
   db.cashEntries = [];
   db.userUpserts = [];
   db.metadataWrites = [];
-  db.user = { id: "owner", defaultInterestRate: null, defaultAllowCompounding: null, defaultCompoundingDuration: null };
+  db.user = {
+    id: "owner",
+    defaultInterestRate: null,
+    defaultAllowCompounding: null,
+    defaultCompoundingDuration: null,
+    subscriptionStatus: "active" as const,
+    subscriptionEndDate: new Date("2099-01-01") as Date | null,
+    subscriptionCreatedAt: new Date("2026-01-01") as Date | null,
+    lastGraceExpiredAt: null as Date | null,
+    isActive: true,
+    deletedAt: null as Date | null,
+  };
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 

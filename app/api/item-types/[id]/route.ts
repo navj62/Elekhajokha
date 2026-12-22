@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -11,9 +12,12 @@ export async function DELETE(_req: NextRequest, context: RouteContext) {
 
     const user = await prisma.user.findUnique({
       where: { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const { id } = await context.params;
 

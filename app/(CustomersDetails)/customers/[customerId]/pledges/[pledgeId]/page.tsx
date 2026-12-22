@@ -23,6 +23,7 @@ import {
   fmtINR, fmtDate, fmtGrams,
 } from "@/components/ui/DetailParts";
 import PledgeDetailMobile, { type MobileEventKind } from "@/components/pledge/PledgeDetailMobile";
+import { useAccess } from "@/hooks/useAccess";
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                       */
@@ -343,6 +344,8 @@ export default function PledgeDetailPage() {
   const fromPledgeList = !!backParam && (backParam === "/pledgeList" || backParam.startsWith("/pledgeList?"));
   const backHref  = fromPledgeList ? backParam : `/customers/${customerId}`;
   const backLabel = fromPledgeList ? "Back to all pledges" : "Back to customer";
+
+  const { hasAccess } = useAccess();
 
   const [data, setData] = useState<LoadedData | null>(null);
   const [market, setMarket] = useState<MarketRates | null>(null);
@@ -1013,7 +1016,7 @@ export default function PledgeDetailPage() {
         {/* ── 5. Activity — full width ── */}
         <Card
           title="Activity"
-          aside={isOpen && (
+          aside={isOpen && hasAccess && (
             <button type="button" onClick={openTxnForm} className={cn(btnSecondary, "px-4")}>
               <Plus size={15} /> Add transaction
             </button>
@@ -1098,7 +1101,7 @@ export default function PledgeDetailPage() {
       </div>
 
       {/* Add transaction */}
-      {isOpen && (
+      {isOpen && hasAccess && (
         <Sheet
           open={txnOpen}
           onOpenChange={setTxnOpen}

@@ -9,6 +9,7 @@ import {
   errorTag,
 } from "@/lib/cashBook";
 import { isIsoDay } from "@/lib/cashBookShared";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 /* ------------------------------------------------------------------ */
 /*  GET /api/cash-book[?date=YYYY-MM-DD] — one day's page              */
@@ -23,10 +24,13 @@ export async function GET(req: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const dateParam = req.nextUrl.searchParams.get("date");
     if (dateParam !== null && !isIsoDay(dateParam))

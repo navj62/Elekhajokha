@@ -12,6 +12,7 @@ import {
   toPledgeReportJson,
 } from "@/lib/reports/reportQueries";
 import { parseRiskTiers } from "@/lib/reports/riskTierFilter";
+import { requireSubscription } from "@/lib/requireSubscription";
 
 // Exports of these tabs go through /api/reports/export, which shares the same
 // query functions — keep any filter change in lib/reports/reportQueries.ts.
@@ -24,6 +25,9 @@ export async function GET(req: NextRequest) {
     const user = await prisma.user.findUnique({ where: { clerkUserId } });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const sp = req.nextUrl.searchParams;
     const statusParam = sp.get("status"); // "active" | "released" (required)

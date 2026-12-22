@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { recordCashEntries, errorTag, type NewCashEntry } from "@/lib/cashBook";
 import { writePledgeSale, PLEDGE_NOT_OPEN } from "@/lib/pledgeSale";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 import {
   ForfeitRejection,
   evaluateForfeit,
@@ -25,10 +26,13 @@ export async function POST(req: Request) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const requested = parseForfeitBody(await req.json().catch(() => null));
     const ids = requested.map((r) => r.pledgeId);

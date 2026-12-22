@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { editCashEntry, deleteManualCashEntry, errorTag, type CashEntryEdit } from "@/lib/cashBook";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 import {
   isIsoDay,
   parseCashAmount,
@@ -18,11 +19,10 @@ const DAY_CLOSED_RESPONSE = () =>
     { status: 409 }
   );
 
-async function resolveUserId() {
+async function resolveUser() {
   const { userId: clerkUserId } = await auth();
   if (!clerkUserId) return null;
-  const user = await prisma.user.findUnique({ where: { clerkUserId }, select: { id: true } });
-  return user?.id ?? null;
+  return await prisma.user.findUnique({ where: { clerkUserId }, select: { id: true, ...SUBSCRIPTION_SELECT } });
 }
 
 /**
@@ -53,8 +53,13 @@ async function whyNotWritten(userId: string, id: string) {
 /* ------------------------------------------------------------------ */
 export async function PATCH(req: Request, context: RouteContext) {
   try {
-    const userId = await resolveUserId();
-    if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const user = await resolveUser();
+    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
+
+    const userId = user.id;
 
     const { id } = await context.params;
     const body = await req.json().catch(() => null);
@@ -111,8 +116,13 @@ export async function PATCH(req: Request, context: RouteContext) {
 /* ------------------------------------------------------------------ */
 export async function DELETE(req: NextRequest, context: RouteContext) {
   try {
-    const userId = await resolveUserId();
-    if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const user = await resolveUser();
+    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
+
+    const userId = user.id;
 
     const { id } = await context.params;
     const date = req.nextUrl.searchParams.get("date");

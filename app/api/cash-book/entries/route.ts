@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { recordCashEntries, errorTag, DAY_CLOSED } from "@/lib/cashBook";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 import {
   isIsoDay,
   parseCashAmount,
@@ -23,10 +24,13 @@ export async function POST(req: Request) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const body = await req.json().catch(() => null);
     if (!body || !isIsoDay(body.date))

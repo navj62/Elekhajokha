@@ -7,6 +7,7 @@ import { calculateLTV } from "@/lib/calculateLTV";
 import { OPEN_PLEDGE_STATUSES } from "@/lib/pledgeConstants";
 import { errorTag } from "@/lib/cashBook";
 import { describeItems } from "@/lib/pledgeSale";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 export const dynamic = "force-dynamic";
 
@@ -20,11 +21,14 @@ export async function GET(req: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     /* ---- Search param -------------------------------------------- */
     const search = req.nextUrl.searchParams.get("search")?.trim() ?? "";

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { dmSans } from "@/lib/fonts";
+import SubscriptionGuard from "@/components/SubscriptionGuard";
 
 type Task = {
   id: string;
@@ -139,6 +140,7 @@ export default function TasksPage() {
   ];
 
   return (
+    <SubscriptionGuard featureName="Tasks">
     <div
       className="min-h-screen"
       style={{ backgroundColor: "var(--background)", fontFamily: `${dmSans.style.fontFamily}, sans-serif` }}
@@ -393,5 +395,6 @@ export default function TasksPage() {
         )}
       </div>
     </div>
+    </SubscriptionGuard>
   );
 }

@@ -111,7 +111,18 @@ vi.mock("@/lib/prisma", () => {
       user: {
         findUnique: async ({ where }: { where: { clerkUserId: string } }) =>
           where.clerkUserId === "clerk_owner"
-            ? { id: "owner", shopName: "श्री गणेश ज्वैलर्स", address: "सराफा बाज़ार, इंदौर", mobile: "9999988888" }
+            ? {
+                id: "owner",
+                shopName: "श्री गणेश ज्वैलर्स",
+                address: "सराफा बाज़ार, इंदौर",
+                mobile: "9999988888",
+                subscriptionStatus: "active" as const,
+                subscriptionEndDate: new Date("2099-01-01"),
+                subscriptionCreatedAt: new Date("2026-01-01"),
+                lastGraceExpiredAt: null,
+                isActive: true,
+                deletedAt: null,
+              }
             : null,
       },
       metalPrice: {

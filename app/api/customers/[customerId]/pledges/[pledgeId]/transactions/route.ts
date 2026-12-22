@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { recordCashEntries, errorTag } from "@/lib/cashBook";
 import { parseCashAmount } from "@/lib/cashBookShared";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 import { transactionDateError } from "@/lib/pledgeTransaction";
 import { isOpenPledgeStatus, OPEN_PLEDGE_STATUSES } from "@/lib/pledgeConstants";
 
@@ -31,7 +32,7 @@ async function getAuthorizedPledge(customerId: string, pledgeId: string) {
 
   const user = await prisma.user.findUnique({
     where:  { clerkUserId },
-    select: { id: true },
+    select: { id: true, ...SUBSCRIPTION_SELECT },
   });
   if (!user) return { error: "User not found", status: 404 as const };
 
@@ -45,7 +46,7 @@ async function getAuthorizedPledge(customerId: string, pledgeId: string) {
   });
   if (!pledge) return { error: "Pledge not found", status: 404 as const };
 
-  return { pledge, userId: user.id };
+  return { pledge, userId: user.id, user };
 }
 
 /* ================================================================== */
@@ -58,6 +59,9 @@ export async function POST(req: Request, context: RouteContext) {
     const result = await getAuthorizedPledge(customerId, pledgeId);
     if ("error" in result)
       return NextResponse.json({ error: result.error }, { status: result.status });
+
+    const block = requireSubscription(result.user);
+    if (block) return block;
 
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== "object" || Array.isArray(body))

@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { calculateHybridInterest } from "@/lib/interest";
 import { isOpenPledgeStatus } from "@/lib/pledgeConstants";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 type RouteContext = {
   params: Promise<{ customerId: string }>;
@@ -21,10 +22,13 @@ export async function POST(req: Request, context: RouteContext) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const { customerId } = await context.params;
 

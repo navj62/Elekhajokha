@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { updateCashDay, errorTag } from "@/lib/cashBook";
 import { isIsoDay, parseCashAmount } from "@/lib/cashBookShared";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 /* ------------------------------------------------------------------ */
 /*  PATCH /api/cash-book/day — today's opening edit and drawer count    */
@@ -18,10 +19,13 @@ export async function PATCH(req: Request) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const body = await req.json().catch(() => null);
     if (!body || !isIsoDay(body.date))

@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Bell, CheckCheck, ChevronDown, Trash2 } from "lucide-react";
+import SubscriptionGuard from "@/components/SubscriptionGuard";
 
 // ─────────────────────────────────────────────
 // TYPES
@@ -254,6 +255,7 @@ export default function NotificationsPage() {
   // made "Load more" change the answer.
 
   return (
+    <SubscriptionGuard featureName="Notifications">
     <div style={{ minHeight: "100vh", background: "var(--background)" }}>
 
       {/* Toast — same behaviour as the inventory page's, written with this
@@ -525,6 +527,7 @@ export default function NotificationsPage() {
         )}
       </div>
     </div>
+    </SubscriptionGuard>
   );
 }
 

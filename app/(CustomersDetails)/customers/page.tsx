@@ -9,7 +9,6 @@ import {
   useCallback,
 } from "react";
 
-import SubscriptionGuard from "@/components/SubscriptionGuard";
 import {
   Search,
   Box,
@@ -240,7 +239,6 @@ export default function CustomersPage() {
   /* ================================================================== */
 
   return (
-    <SubscriptionGuard featureName="customers">
       <div className="text-[#2C2C2C] font-sans pt-6">
 
           {/* Header */}
@@ -455,6 +453,5 @@ export default function CustomersPage() {
           </div>
         )}
       </div>
-    </SubscriptionGuard>
   );
 }

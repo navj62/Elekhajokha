@@ -10,6 +10,7 @@ import {
   LTV_MAX_5_2,
 } from "@/lib/pledgeConstants";
 import { recordCashEntries, reversePledgeEntries, errorTag } from "@/lib/cashBook";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 type RouteContext = {
   params: Promise<{
@@ -32,10 +33,13 @@ export async function PATCH(req: Request, context: RouteContext) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const { customerId, pledgeId } = await context.params;
 
@@ -368,10 +372,13 @@ export async function DELETE(req: Request, context: RouteContext) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const { customerId, pledgeId } = await context.params;
 

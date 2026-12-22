@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { uploadImage } from "@/lib/upload";
 import { recordCashEntries, errorTag } from "@/lib/cashBook";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 // Metal filter by what the item actually holds — its net weights — not by
 // metalType, which names only one metal: a mixed gold + silver item from a
@@ -97,9 +98,12 @@ export async function POST(req: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where:  { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const fd = await req.formData();
 

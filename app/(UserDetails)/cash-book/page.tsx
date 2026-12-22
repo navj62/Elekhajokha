@@ -33,6 +33,7 @@ import {
   type CashModeValue,
 } from "@/lib/cashBookShared";
 import type { CashDayJson, CashEntryJson } from "@/lib/cashBook";
+import SubscriptionGuard from "@/components/SubscriptionGuard";
 
 /* ------------------------------------------------------------------ */
 /*  Cash book — one IST day per page. Today is editable until midnight; */
@@ -664,8 +665,10 @@ function CashBookDay() {
 
 export default function CashBookPage() {
   return (
-    <Suspense fallback={<div className="max-w-[900px] mx-auto lg:px-8 pt-4 lg:pt-8"><Skeleton className="h-56 w-full rounded-[24px]" /></div>}>
-      <CashBookDay />
-    </Suspense>
+    <SubscriptionGuard featureName="Cash Book">
+      <Suspense fallback={<div className="max-w-[900px] mx-auto lg:px-8 pt-4 lg:pt-8"><Skeleton className="h-56 w-full rounded-[24px]" /></div>}>
+        <CashBookDay />
+      </Suspense>
+    </SubscriptionGuard>
   );
 }

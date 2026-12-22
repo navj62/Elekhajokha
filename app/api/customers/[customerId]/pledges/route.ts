@@ -6,6 +6,7 @@ import { metalContent } from "@/lib/weights";
 import { Prisma, MetalType, CompoundingDuration } from "@prisma/client";
 import { checkInterestRate } from "@/lib/interestRate";
 import { recordCashEntries, errorTag } from "@/lib/cashBook";
+import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 type RouteContext = {
   params: Promise<{ customerId: string }>;
@@ -31,10 +32,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     const user = await prisma.user.findUnique({
       where: { clerkUserId },
-      select: { id: true },
+      select: { id: true, ...SUBSCRIPTION_SELECT },
     });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     // ✅ customerId from route params, not form body
     const { customerId } = await context.params;

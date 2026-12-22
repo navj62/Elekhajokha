@@ -7,6 +7,7 @@ import {
   parseDateRange,
   toCustomerReportJson,
 } from "@/lib/reports/reportQueries";
+import { requireSubscription } from "@/lib/requireSubscription";
 
 // Exports of this tab go through /api/reports/export, which shares the same
 // query function — keep any filter change in lib/reports/reportQueries.ts.
@@ -19,6 +20,9 @@ export async function GET(req: NextRequest) {
     const user = await prisma.user.findUnique({ where: { clerkUserId } });
     if (!user)
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const sp = req.nextUrl.searchParams;
     // Opt-in: restrict the list to customers holding at least one open pledge.

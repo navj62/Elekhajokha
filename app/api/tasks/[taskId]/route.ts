@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
+import { requireSubscription } from "@/lib/requireSubscription";
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ taskId: string }> }) {
   try {
@@ -10,6 +11,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ taskId
 
     const user = await prisma.user.findUnique({ where: { clerkUserId } });
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const { taskId } = await params;
     const body = await req.json();
@@ -49,6 +53,9 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ task
 
     const user = await prisma.user.findUnique({ where: { clerkUserId } });
     if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
+
+    const block = requireSubscription(user);
+    if (block) return block;
 
     const { taskId } = await params;
 

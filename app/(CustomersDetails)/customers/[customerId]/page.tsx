@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import SubscriptionGuard from "@/components/SubscriptionGuard";
 import {
   Edit3, Plus, MapPin, Phone,
   CheckCircle2, Eye, Unlock, Loader2, CheckSquare, Search, X, Trash, MoreHorizontal,
@@ -325,11 +324,9 @@ export default function CustomerDetailPage() {
 
   if (!customerId) {
     return (
-      <SubscriptionGuard featureName="Customer Details">
-        <div className="max-w-[1100px] mx-auto pt-6 pb-24 px-6">
-          <p className="text-[14px] text-muted-foreground-subtle">Customer ID not provided.</p>
-        </div>
-      </SubscriptionGuard>
+      <div className="max-w-[1100px] mx-auto pt-6 pb-24 px-6">
+        <p className="text-[14px] text-muted-foreground-subtle">Customer ID not provided.</p>
+      </div>
     );
   }
 
@@ -505,11 +502,7 @@ export default function CustomerDetailPage() {
 
   /* ================================================================ */
   return (
-    <SubscriptionGuard featureName="Customer Details">
-      {/* Remaining hex in this file is the fallback avatar's gradient
-          illustration only — artwork, not UI chrome, so not tokenised. */}
-      {/* No side padding below lg: the shell's <main> already supplies the
-          mobile gutter. No pb-* either: StickyActions reserves its own space. */}
+    <>
       <div className="max-w-[1100px] mx-auto lg:px-8 pt-4 lg:pt-8 pb-6 lg:pb-24 dash-animate text-foreground">
         {/* Breadcrumb */}
         <div className="mb-4 lg:mb-6">
@@ -1212,6 +1205,6 @@ export default function CustomerDetailPage() {
             : "The pledge and its items are permanently removed. This can't be undone."}
         </p>
       </Sheet>
-    </SubscriptionGuard>
+    </>
   );
 }

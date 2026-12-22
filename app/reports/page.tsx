@@ -23,6 +23,7 @@ import {
   parseRiskTiers,
   type ReportRiskTier,
 } from "@/lib/reports/riskTierFilter";
+import SubscriptionGuard from "@/components/SubscriptionGuard";
 
 type ReportKind = "customers" | "active" | "released";
 const REPORT_KINDS: readonly ReportKind[] = ["customers", "active", "released"];
@@ -1033,6 +1034,7 @@ function ReportsPageContent() {
 // Suspense boundary for useSearchParams (tab + tier filter come from the URL).
 export default function ReportsPage() {
   return (
+    <SubscriptionGuard featureName="Reports">
     <Suspense
       fallback={
         <div className="flex items-center justify-center min-h-[60vh]">
@@ -1042,5 +1044,6 @@ export default function ReportsPage() {
     >
       <ReportsPageContent />
     </Suspense>
+    </SubscriptionGuard>
   );
 }

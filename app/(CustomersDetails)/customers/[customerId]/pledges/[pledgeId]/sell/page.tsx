@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import SubscriptionGuard from "@/components/SubscriptionGuard";
 import {
   Loader2, Archive, ArrowLeft, AlertCircle, RefreshCw, Phone, MapPin, Info, CheckCircle,
 } from "lucide-react";
@@ -355,6 +356,7 @@ export default function SellPledgePage() {
   /* Main render                                                        */
   /* ================================================================ */
   return (
+    <SubscriptionGuard featureName="Sell to Inventory">
     <div className="max-w-[1200px] mx-auto pb-16 mt-4 font-sans text-[#2C2C2C]">
 
       {/* ── PAGE HEADER ── */}
@@ -760,5 +762,6 @@ export default function SellPledgePage() {
         </div>
       )}
     </div>
+    </SubscriptionGuard>
   );
 }

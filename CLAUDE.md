@@ -536,7 +536,6 @@ Verified by grep, not assumed. Each of these is a schema field the code reads or
 
 ### Accepted operational trade-offs (deliberate)
 
-- **No server-side subscription enforcement on mutating routes.** `SubscriptionGuard` is a client component and `proxy.ts` enforces sign-in only, so a lapsed user holding a valid Clerk session can still call mutating endpoints. Every such route remains correctly tenant-scoped, so this is **revenue leakage, not data exposure**. If it becomes a product requirement it belongs in one shared server-side guard, not per-route. (Restated from Security posture below — same decision, recorded in both places on purpose.)
 - **CI does not run `next build`.** The workflow is scoped to a correctness gate — typecheck, test, lint — with no build, deploy, or secrets. A build would need real env values in CI to get past config load, which is exactly what this workflow is designed to avoid. The consequence is real and accepted: build-time-only breakage (dynamic imports, server/client boundary violations) will pass CI. Run `npm run build` locally when a change touches those, per the Commands section.
 
 ## Mobile-First Redesign — In Progress
@@ -620,7 +619,7 @@ Summary of what a security audit verified, so future reviews don't re-litigate s
 - **Debug `console.log` statements** writing customer names and full item details to server logs from the receipt route.
 
 ### Known accepted risk (not a blocker)
-- **Subscription status is NOT enforced on any data-mutating API route.** `SubscriptionGuard` is a client component; `proxy.ts` enforces sign-in only. A lapsed user holding a valid Clerk session can still call mutating endpoints. Because every route remains correctly tenant-scoped, this is **revenue leakage, not a data-exposure risk**. If enforcement becomes a product requirement, it belongs in a shared server-side guard, not per-route.
+- **Subscription enforcement is now implemented at both layers.** `lib/requireSubscription.ts` (wrapping `evaluateImportAccess`) is applied to every write route and every blocked read route. `SubscriptionGuard` has been removed from the customer list and customer detail pages (now open to unsubscribed users per product rule) and added to all action/feature pages. The add-transaction form on the pledge detail page is hidden via `useAccess().hasAccess`. No remaining gap.
 
 
 # Import feature: rules for Claude Code

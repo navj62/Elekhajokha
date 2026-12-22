@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import SubscriptionGuard from "@/components/SubscriptionGuard";
 import { Loader2, ArrowLeft, AlertTriangle, CheckCircle2, MapPin, Phone } from "lucide-react";
 import { calculateHybridInterest } from "@/lib/interest";
 import { queueToast } from "@/components/ui/Toast";
@@ -568,6 +569,7 @@ function BulkReleaseInner() {
 /* ================================================================== */
 export default function BulkReleasePage() {
   return (
+    <SubscriptionGuard featureName="Bulk Release">
     <Suspense
       fallback={
         <div className="flex items-center justify-center min-h-[60vh]">
@@ -577,5 +579,6 @@ export default function BulkReleasePage() {
     >
       <BulkReleaseInner />
     </Suspense>
+    </SubscriptionGuard>
   );
 }
