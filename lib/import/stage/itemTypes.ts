@@ -17,6 +17,8 @@
 // - A type chosen on the row itself wins over its line (A1). One that is no
 //   longer in the shared list is an error on the row.
 // - Purity per type and metal (D4) is looked up once the type is known.
+// - When only the gold and the silver type of one name fit and the metal is
+//   unknown, only the metal is asked; the type follows it (owner decision O3).
 //
 // Pure and client-safe: no server imports.
 
@@ -49,6 +51,8 @@ type LineState = {
   autoLabels: string[];
   tie: Set<string>;
   suggestedType?: string;
+  /** O3: the line's rows wait only for their metal, which picks one of these two types. */
+  metalVariants?: { GOLD: string; SILVER: string };
   needsType: boolean;
   needsMetal: boolean;
 };
@@ -151,12 +155,20 @@ export function settleItemTypes(run: Run): SettledItemTypes {
         label = match.label;
         if (!state.autoLabels.includes(label)) state.autoLabels.push(label);
       } else {
-        if (match !== null) for (const tied of match.tie) state.tie.add(tied);
-        if (state.suggestedType === undefined) {
-          const suggestion = matcher.suggest(request.text, metal);
-          if (suggestion !== null) state.suggestedType = suggestion;
+        // O3: only the gold and the silver type of one name fit and the metal is still to be asked: the
+        // metal answer picks the type, so the row waits for its metal only (not counted as a type decision).
+        const variants = metal === null && !request.metalFailed && !state.answerGone ? matcher.metalVariants(request.text) : null;
+        if (variants !== null) {
+          state.metalVariants = variants;
+          item.pending.add("itemType");
+        } else {
+          if (match !== null) for (const tied of match.tie) state.tie.add(tied);
+          if (state.suggestedType === undefined) {
+            const suggestion = matcher.suggest(request.text, metal);
+            if (suggestion !== null) state.suggestedType = suggestion;
+          }
+          waiting = true;
         }
-        waiting = true;
       }
     }
 
@@ -226,7 +238,7 @@ function toLine(state: LineState, sharing: ReadonlyMap<string, number>, duplicat
   if (state.answered) {
     decided = state.answered.decided;
     labels = [state.answered.label];
-  } else if (!state.answerGone && others > 0 && !state.needsType) {
+  } else if (!state.answerGone && others > 0 && !state.needsType && state.autoLabels.length > 0) {
     decided = "AUTO";
     labels = state.autoLabels;
   }
@@ -251,5 +263,6 @@ function toLine(state: LineState, sharing: ReadonlyMap<string, number>, duplicat
   if (labels.some((label) => duplicates.has(labelKey(label)))) line.duplicateInCatalogue = true;
   if (state.needsType && state.suggestedType !== undefined) line.suggestedType = state.suggestedType;
   if (state.needsType && state.tie.size > 0) line.tie = [...state.tie];
+  if (state.needsMetal && state.metalVariants !== undefined) line.metalVariants = state.metalVariants;
   return line;
 }

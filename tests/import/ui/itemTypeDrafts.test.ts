@@ -224,3 +224,22 @@ describe("filters and search", () => {
     expect(lines.filter((entry) => matchesSearch(entry, drafts({ tops: { mode: "NEW", name: "Jhumki" } }), "jhum")).map((entry) => entry.key)).toEqual(["tops"]);
   });
 });
+
+describe("O3: the line's note when the metal picks the type", () => {
+  const variants = { GOLD: "Gold Chain", SILVER: "Silver Chain" };
+  const o3 = line("chain", { needsType: false, needsMetal: true, metalVariants: variants });
+
+  it("says which type each metal gives, until the owner picks a type by hand", () => {
+    const note = "The type follows the metal: Gold Chain for gold, Silver Chain for silver.";
+    expect(ITEM_TYPE_TEXTS.metalDecides(variants)).toBe(note);
+    expect(lineNotes(o3, [o3], EMPTY_DRAFTS, LIST)).toContain(note);
+    const byHand: Drafts = { ...EMPTY_DRAFTS, types: { chain: { mode: "EXISTING", label: "Chain" } } };
+    expect(lineNotes(o3, [o3], byHand, LIST)).not.toContain(note);
+    expect(inFilter(o3, EMPTY_DRAFTS, "OPEN", LIST)).toBe(true);
+  });
+
+  it("Save sends the metal only", () => {
+    const built = buildItemTypesPatch([o3], { ...EMPTY_DRAFTS, metals: { chain: "SILVER" } }, LIST, new Set(["chain"]), [], {});
+    expect(built).toEqual({ patch: { metalByType: { chain: "SILVER" } }, changes: 1 });
+  });
+});

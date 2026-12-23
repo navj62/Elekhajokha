@@ -219,6 +219,18 @@ export function catalogueMatcher(catalogue: readonly CatalogueItemType[]) {
       const key = typeKey(text);
       return key === "" ? null : pickLabel(byTypeKey.get(key) ?? [], metal, text);
     },
+    /**
+     * Owner decision O3: the gold and the silver type of one name, when they are the only types that fit
+     * the text (exactly one of each, no type without a metal word). Null otherwise.
+     */
+    metalVariants(text: string): { GOLD: string; SILVER: string } | null {
+      const key = typeKey(text);
+      const labels = key === "" ? [] : (byTypeKey.get(key) ?? []);
+      const gold = labels.filter((label) => detectMetal(label) === "GOLD");
+      const silver = labels.filter((label) => detectMetal(label) === "SILVER");
+      if (gold.length !== 1 || silver.length !== 1 || gold.length + silver.length !== labels.length) return null;
+      return { GOLD: gold[0] as string, SILVER: silver[0] as string };
+    },
     suggest(text: string, metal: Metal | null = null): string | null {
       const words = new Set(typeWords(text));
       for (const word of [...words]) {

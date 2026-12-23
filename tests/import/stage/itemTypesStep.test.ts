@@ -396,3 +396,44 @@ describe("the Item types step's row count", () => {
     expect(itemSetup(r)?.decisions).toBe(3);
   });
 });
+
+describe("O3: only the gold and the silver type of one name fit, the metal unknown", () => {
+  const twins = withCustom("Gold Chain", "Silver Chain");
+  const noMetal = mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "item.metalType": null });
+
+  it("only the metal is asked: one decision, no type decision, and the import stays blocked", () => {
+    const r = run(items("Chain", "chain 2"), {}, {}, twins.filter((type) => type.label !== "Chain"), noMetal);
+    expect(lineOf(r, "chain")).toMatchObject({ needsType: false, needsMetal: true, decided: null, labels: [], metalVariants: { GOLD: "Gold Chain", SILVER: "Silver Chain" } });
+    expect(itemSetup(r)?.decisions).toBe(1);
+    expect(itemSetup(r)?.rowCount).toBe(2);
+    expect(r.counts.itemTypeDecisions).toBe(0);
+    expect(getImportBlockers(r).blocked).toBe(true);
+  });
+
+  it("the metal answer picks the type; a type chosen by hand still wins", () => {
+    const catalogue = twins.filter((type) => type.label !== "Chain");
+    const gold = run(items("Chain", "chain 2"), { metalByType: { chain: "GOLD" } }, {}, catalogue, noMetal);
+    expect(lineOf(gold, "chain")).toMatchObject({ decided: "AUTO", labels: ["Gold Chain"], needsType: false, needsMetal: false });
+    expect(lineOf(gold, "chain")?.metalVariants).toBeUndefined();
+    expect(itemsOf(gold).map((item) => item.data.itemType)).toEqual(["Gold Chain", "Gold Chain"]);
+    expect(itemSetup(gold)).toBeUndefined();
+    const silver = run(items("Chain"), { metalByType: { chain: "SILVER" } }, {}, catalogue, noMetal);
+    expect(itemsOf(silver)[0]?.data.itemType).toBe("Silver Chain");
+    const byHand = run(items("Chain"), { itemTypes: { chain: { action: "MAP", label: "Silver Chain" } }, metalByType: { chain: "GOLD" } }, {}, catalogue, noMetal);
+    expect(itemsOf(byHand)[0]?.data).toMatchObject({ itemType: "Silver Chain", metalType: "GOLD" });
+    const handOnly = run(items("Chain"), { itemTypes: { chain: { action: "MAP", label: "Gold Chain" } } }, {}, catalogue, noMetal);
+    expect(lineOf(handOnly, "chain")).toMatchObject({ decided: "MAP", needsType: false, needsMetal: true });
+    expect(lineOf(handOnly, "chain")?.metalVariants).toBeUndefined();
+    expect(itemSetup(handOnly)?.decisions).toBe(1);
+  });
+
+  it("not when a plain type also fits, when one metal has two types, or when the metal cell is not a metal", () => {
+    const plain = run(items("Chain"), {}, {}, twins, noMetal);
+    expect(lineOf(plain, "chain")).toMatchObject({ decided: "AUTO", labels: ["Chain"], needsMetal: true });
+    const onlyGold = run(items("Chain"), {}, {}, [...CATALOGUE.filter((type) => type.label !== "Chain"), { id: "g", label: "Gold Chain", isDefault: false }], noMetal);
+    expect(lineOf(onlyGold, "chain")).toMatchObject({ needsType: true, needsMetal: true });
+    expect(lineOf(onlyGold, "chain")?.metalVariants).toBeUndefined();
+    const failed = run(table(FULL_HEADERS, [fullRow({ Item: "Chain", Metal: "Copper" })]), {}, {}, twins.filter((type) => type.label !== "Chain"));
+    expect(lineOf(failed, "chain")).toMatchObject({ needsType: true, needsMetal: false });
+  });
+});

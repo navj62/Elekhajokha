@@ -38,6 +38,8 @@ export const ITEM_TYPE_TEXTS = {
   nameTooLong: `Item type names can be at most ${MAX_TYPE_NAME} characters.`,
   purity: "Type each purity as a number, for example 91.6.",
   fixLines: "Fix the lines marked below before saving.",
+  /** Owner decision O3: the metal answer picks the type. */
+  metalDecides: (variants: { GOLD: string; SILVER: string }) => `The type follows the metal: ${variants.GOLD} for gold, ${variants.SILVER} for silver.`,
 } as const;
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
@@ -160,6 +162,7 @@ export function lineNotes(line: ItemTypeLine, lines: readonly ItemTypeLine[], dr
   if (own === undefined && line.tie !== undefined && line.tie.length > 0) {
     notes.push(`More than one of your types fits this name: ${line.tie.join(", ")}. Choose one.`);
   }
+  if (own === undefined && line.metalVariants !== undefined) notes.push(ITEM_TYPE_TEXTS.metalDecides(line.metalVariants));
   if (line.ownChoices > 0) {
     notes.push(
       line.ownChoices >= line.rowCount

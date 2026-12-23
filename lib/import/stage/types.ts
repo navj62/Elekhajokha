@@ -136,6 +136,12 @@ export type ItemTypeLine = {
   suggestedType?: string;
   /** Catalogue types that fit the text equally (owner decision A7): the owner chooses. */
   tie?: string[];
+  /**
+   * Owner decision O3: the only types that fit are the gold and the silver one of one name ("Gold Chain",
+   * "Silver Chain") and the metal is not known: only the metal is asked (one decision), the type follows
+   * it. The owner can still choose a type by hand.
+   */
+  metalVariants?: { GOLD: string; SILVER: string };
   /** Rows of the line whose type was chosen on the row itself (owner decision A1: they keep it). */
   ownChoices: number;
 };
