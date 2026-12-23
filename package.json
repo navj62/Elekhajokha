@@ -28,7 +28,7 @@
     "exceljs": "^4.4.0",
     "lightningcss": "^1.32.0",
     "lucide-react": "0.563.0",
-    "next": "16.2.6",
+    "next": "^16.5.3",
     "pdfkit": "^0.18.0",
     "qrcode.react": "^4.2.0",
     "radix-ui": "^1.4.3",
