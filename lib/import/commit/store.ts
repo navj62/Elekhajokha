@@ -16,6 +16,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { CATALOGUE_ORDER } from "../catalogueOrder";
 import { ImportHttpError, conflict, notFound } from "../review/http";
 import type { ImportStatusName, StoredRowData, StoredStaged } from "../review/restage";
 import { STAGE_TX, type StageSave, lockUser, writeStage } from "../review/store";
@@ -213,7 +214,7 @@ function catalogueOf(tx: Tx, userId: string) {
   return tx.pledgeItemType.findMany({
     where: { OR: [{ isDefault: true }, { userId }] },
     select: { id: true, label: true, isDefault: true },
-    orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+    orderBy: [...CATALOGUE_ORDER],
   });
 }
 

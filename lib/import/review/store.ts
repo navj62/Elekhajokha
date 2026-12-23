@@ -9,6 +9,7 @@ import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { ColumnMapping } from "../ai/mappingSchema";
+import { CATALOGUE_ORDER } from "../catalogueOrder";
 import type { MergedRange, Table } from "../parse";
 import type { StageContext } from "../stage";
 import { normalizeNameKey } from "../targetSchema";
@@ -173,12 +174,11 @@ export async function loadUndoInputs(userId: string) {
 /** What staging needs from the shop's own data: its item types and its customers that are not deleted. */
 export async function loadContext(userId: string): Promise<StageContext> {
   const [itemTypes, customers] = await Promise.all([
-    // Standard types first, then the oldest: when the shop's list writes a name twice, the
-    // same one is used every time (indexCatalogue), here and in the commit.
+    // One order with the commit (CATALOGUE_ORDER): a name the shop's list writes twice gives the same type.
     prisma.pledgeItemType.findMany({
       where: { OR: [{ isDefault: true }, { userId }] },
       select: { id: true, label: true, isDefault: true },
-      orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+      orderBy: [...CATALOGUE_ORDER],
     }),
     prisma.customer.findMany({ where: { userId, deletedAt: null }, select: { id: true, name: true, region: true } }),
   ]);
