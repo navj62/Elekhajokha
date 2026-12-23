@@ -295,15 +295,16 @@ export async function readSamples(userId: string, importId: string) {
 /**
  * The stored summary with the Item types step's lines and shared list. An
  * import staged before the step existed has neither until its next change:
- * they are worked out from a fresh staging run here, read only (nothing is
- * saved), so it opens on the step as it is (owner decision A2).
+ * the whole summary comes from a fresh staging run here (lines, list, and the
+ * blockers, questions and counts that go with them; never the stored ones,
+ * which knew nothing of the step), read only (nothing is saved), so it opens
+ * on the step as it is (owner decision A2). Commit start re-stages anyway.
  */
 async function withItemTypes(userId: string, importId: string, status: string, stage: StagedSummary | null): Promise<StagedSummary | null> {
   if (stage === null || status !== "IN_REVIEW" || (stage.itemTypeLines !== undefined && stage.itemTypeList !== undefined)) return stage;
   const state = await loadState(userId, importId);
   if (!state || state.mapping === null) return stage;
-  const result = runStage(state, await loadContext(userId));
-  return { ...stage, itemTypeLines: result.itemTypeLines, itemTypeList: result.itemTypeList };
+  return summarize(runStage(state, await loadContext(userId)), state.changes);
 }
 
 export async function readImport(userId: string, importId: string, query: z.infer<typeof ReadQuerySchema>) {

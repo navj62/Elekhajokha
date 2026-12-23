@@ -69,6 +69,33 @@ describe("reading the lines", () => {
   });
 });
 
+describe("an import staged before the step existed (review fix)", () => {
+  it("gets fresh blockers, questions and counts with its fresh lines, nothing written; start still refuses with BLOCKED", async () => {
+    const id = await staged(ledger());
+    const row = importRow(id) as unknown as { staged: { stage: Record<string, unknown> } };
+    const fresh = structuredClone(row.staged.stage);
+    // What an old run stored: no lines, no list, and numbers from before the step.
+    delete row.staged.stage.itemTypeLines;
+    delete row.staged.stage.itemTypeList;
+    row.staged.stage.openQuestions = [{ id: "ITEM_TYPE:old", kind: "ITEM_TYPE", field: "item.itemType", message: "old", rowCount: 9, decisions: 9 }];
+    row.staged.stage.blockers = { blocked: false, errors: 0, checks: 0, openSteps: 0, unplacedItems: 0 };
+    row.staged.stage.counts = { ...(fresh.counts as object), decisions: 99, steps: 99 };
+    const before = structuredClone(db.imports);
+
+    for (const query of ["?itemTypes=1", ""]) {
+      const read = stageOf((await api.read(id, query)).body) as unknown as Record<string, unknown>;
+      expect(read.blockers).toEqual(fresh.blockers);
+      expect(read.openQuestions).toEqual(fresh.openQuestions);
+      expect(read.counts).toEqual(fresh.counts);
+      expect(read.itemTypeList).toEqual(fresh.itemTypeList);
+      if (query !== "") expect(read.itemTypeLines).toEqual(fresh.itemTypeLines);
+    }
+    expect(db.imports).toEqual(before);
+    expect((fresh.blockers as { blocked: boolean }).blocked).toBe(true);
+    expect(await api.commit(id)).toMatchObject({ status: 409, body: { code: "BLOCKED" } });
+  });
+});
+
 describe("answers on the step", () => {
   it("many lines in one request, the names stored in one spelling", async () => {
     const id = await staged(ledger());
