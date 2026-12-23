@@ -35,7 +35,7 @@ export type SettledItemTypes = {
   list: ItemTypeEntry[];
   /** New types that at least one item uses, in the order items were built. */
   newItemTypes: string[];
-  /** Rows still waiting for a type or a metal: what the Item types step's answers affect. */
+  /** Rows still waiting for a type, a metal or a purity: what the Item types step's answers affect. */
   openRows: number;
 };
 
@@ -172,12 +172,14 @@ export function settleItemTypes(run: Run): SettledItemTypes {
     const needsMetal = state !== undefined && metal === null && !request.metalFailed;
     if (state && needsMetal) state.needsMetal = true;
 
-    if (state && (waiting || needsMetal)) openRows += 1;
-
+    // A row the step's answers still affect: waiting for a type, a metal, or only a purity (once per row,
+    // also a row with no line whose own type and metal have no purity yet).
+    let open = state !== undefined && (waiting || needsMetal);
     if (label !== null && metal !== null) {
       run.combos.set(`${labelKey(label)}|${metal}`, { itemType: label, metal });
-      if (request.purityTable) readPurityTable(run, request, label, metal);
+      if (request.purityTable && readPurityTable(run, request, label, metal)) open = true;
     }
+    if (open) openRows += 1;
   }
 
   // Lines, in sheet order.
@@ -193,18 +195,22 @@ export function settleItemTypes(run: Run): SettledItemTypes {
   return { lines, list, newItemTypes: [...used.values()], openRows };
 }
 
-/** Purity per type and metal (D4), once the type is known; a pair with no purity yet is one more line to answer. */
-function readPurityTable(run: Run, request: TypeRequest, label: string, metal: "GOLD" | "SILVER"): void {
+/**
+ * Purity per type and metal (D4), once the type is known; a pair with no purity yet is one more line to
+ * answer. Returns whether this row still waits for that purity.
+ */
+function readPurityTable(run: Run, request: TypeRequest, label: string, metal: "GOLD" | "SILVER"): boolean {
   const answer = run.answers.purity;
-  if (answer?.mode !== "TABLE") return;
+  if (answer?.mode !== "TABLE") return false;
   const wanted = labelKey(label);
   const found = answer.rows.find((entry) => labelKey(entry.itemType) === wanted && entry.metal === metal);
   if (found) {
     request.item.data.purity = found.purity;
     request.item.pending.delete("purity");
-    return;
+    return false;
   }
   run.purityNeeded.set(`${wanted}|${metal}`, { itemType: label, metal });
+  return true;
 }
 
 function toLine(state: LineState, sharing: ReadonlyMap<string, number>, duplicates: ReadonlySet<string>): ItemTypeLine {

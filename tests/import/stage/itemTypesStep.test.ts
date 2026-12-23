@@ -375,3 +375,24 @@ describe("item texts named like Object.prototype properties", () => {
     expect(answered.pledges.map((pledge) => pledge.data.status)).toEqual(["SOLD", "RELEASED"]);
   });
 });
+
+describe("the Item types step's row count", () => {
+  it("includes rows waiting only for a purity, once each, also a row with its own type and no line", () => {
+    const t = table(FULL_HEADERS, [
+      fullRow({ No: "1", Item: "Ring", Metal: "Gold" }),
+      fullRow({ No: "2", Item: "Ring", Metal: "Gold" }),
+      fullRow({ No: "3", Item: "Chain", Metal: "Silver" }),
+      fullRow({ No: "4", Item: "Kamarbandh", Metal: "Gold" }),
+      fullRow({ No: "5", Item: "Ring, Chain", Metal: "Gold" }),
+    ]);
+    const answers: FileAnswers = { purity: { mode: "TABLE", rows: [{ itemType: "Chain", metal: "SILVER", purity: "80" }] } };
+    const r = run(t, answers, ownType({ 6: "Bracelet" }), CATALOGUE, noPurity);
+    // Ring·Gold (2 rows, purity only), Kamarbandh (type), Bracelet·Gold (own type, purity only); Chain·Silver is set.
+    expect(itemSetup(r)?.purityRows).toEqual([
+      { itemType: "Ring", metal: "GOLD" },
+      { itemType: "Bracelet", metal: "GOLD" },
+    ]);
+    expect(itemSetup(r)?.rowCount).toBe(4);
+    expect(itemSetup(r)?.decisions).toBe(3);
+  });
+});
