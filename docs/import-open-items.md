@@ -9,11 +9,12 @@
 
 ## Fix on main
 
-- [ ] `SOLD` pledges shown as still owed: customer portal (`app/view/[token]/page.tsx`) and the customer page "Outstanding".
+- [x] `SOLD` pledges shown as still owed: customer portal (`app/view/[token]/page.tsx`) and the customer page "Outstanding". **Fixed: portal in `e98deee`, customer page "Outstanding" in `6b8a9b0`.**
 - [x] Item-types API (`app/api/item-types/route.ts`) only trims labels, and the unique index is exact, so a label differing only in inner spaces can be created as a duplicate; collapse inner spaces before the check. **Fixed: `normalizeItemTypeLabel` trims and collapses inner spaces and keeps the owner's spelling (no case change, so "22K Ring" and "SBI" are stored as typed). The POST refuses a label whose `itemTypeLabelKey` (trimmed, spaces collapsed, lower-cased) matches any default or the shop's own type, including saved labels with irregular spacing. Saved labels were not changed.**
-- [ ] ThemedSelect cannot be opened from the keyboard (`components/ui/ThemedSelect.tsx`; details in `docs/import-notes.md`, Phase 5 "Found, not fixed").
-- [ ] ThemedDatePicker highlights the wrong 'today' between 00:00 and 05:30 IST (`components/ui/ThemedDatePicker.tsx:154`; display only, the value it sends is correct).
-- [x] Item-types API: deleting a custom type does not check whether it is used (`app/api/item-types/[id]/route.ts`). **Fixed: DELETE checks `pledgeItem.count` + `inventoryItem.count` and returns 409 `IN_USE` when > 0.** Race condition (same label created by concurrent import insert) addressed by the DB-level unique constraint migration (see Phase 7 below).
+- [x] ThemedSelect cannot be opened from the keyboard (`components/ui/ThemedSelect.tsx`; details in `docs/import-notes.md`, Phase 5 "Found, not fixed"). **Fixed in `e98deee`.**
+- [x] ThemedDatePicker highlights the wrong 'today' between 00:00 and 05:30 IST (`components/ui/ThemedDatePicker.tsx:154`; display only, the value it sends is correct). **Fixed in `e98deee`.**
+- [x] Item-types API: deleting a custom type does not check whether it is used (`app/api/item-types/[id]/route.ts`). **Fixed: DELETE checks `pledgeItem.count` + `inventoryItem.count` and returns 409 `IN_USE` when > 0.** The race where the same label is created concurrently is not closed; see the next item.
+- [ ] Item types: case-only race. The unique index `(userId, label)` is exact-case and the POST duplicate check is check-then-act, so two concurrent creates for one shop (two POSTs, or a POST and an import commit chunk) can store "Ring" and "ring" side by side. Separately, `NULL` `userId` is distinct in that index, so a concurrent create can still add a custom type that shadows a default. Fix on main with an additive migration (e.g. a partial unique index on `(userId, lower(label))` plus a guard against shadowing defaults). Migration `20261223000000_pledge_item_type_case_constraints` tried this on this branch, was never run on any database, and was reverted.
 
 ## Preview setup for this branch
 
@@ -43,8 +44,8 @@
 - [ ] 7-day retention cleanup job.
 - [ ] Retention: the `type:<label>` record ids in `imported_records` keep item type names after undo. Decide whether retention cleanup should clear them.
 - [x] An overall time cap on undo and chunk retries within the 60 s limit.
-- [x] `npm audit`.
-- [x] Final Opus review, including the `parse.ts` zip checks and the raw SQL inserts. **Reviewed: zip checks in `parse.ts` are sound (zip-bomb guard, ZIP64 refused); raw SQL in `store.ts` is fully parameterized (Prisma tagged templates + `JSON.stringify` as a bound parameter). No bugs found.**
+- [ ] `npm audit`: 11 findings remain after `9384cc9`.
+- [ ] Final Opus review, including the `parse.ts` zip checks and the raw SQL inserts. Not done yet.
 - [ ] Re-measure the 2,000-row timings from a Vercel preview (next to the database); if over the limits there, reduce the chunk size or speed up the re-stage.
 
 ## Manual checks on a phone
