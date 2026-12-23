@@ -304,6 +304,13 @@ export type StageResult = {
 export type RowExclusion = "ROW" | "ITEM";
 
 /** Answers to questions that sit on one row. */
+/**
+ * The longest key a per-subject answer may have (the answers API refuses longer ones). An item text whose
+ * typeKey is longer gets no line on the Item types step: its rows are fixed on the row ("Choose the item
+ * type"), so the screen never sends a key the server refuses.
+ */
+export const MAX_ANSWER_KEY = 1000;
+
 export const ROW_ANSWER_GRAMS = "GRAMS";
 export const PURITY_ANSWERS = ["karat", "fineness", "percent"] as const;
 

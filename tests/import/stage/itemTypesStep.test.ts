@@ -15,6 +15,10 @@ import {
   stageImport,
 } from "../../../lib/import/stage";
 import { OWN_TYPE_GONE } from "../../../lib/import/stage/itemTypes";
+import { typeKey as typeKeyOf } from "../../../lib/import/stage/itemType";
+import { MAX_ANSWER_KEY } from "../../../lib/import/stage/types";
+import { AnswersPatchSchema } from "../../../lib/import/review/schemas";
+import { type Drafts, buildItemTypesPatch } from "../../../lib/import/ui/itemTypeDrafts";
 import { CATALOGUE, FULL_HEADERS, FULL_MAPPING, NOW, fullRow, mapping, table } from "./helpers";
 
 const perPledge = mapping("ROW_PER_PLEDGE", FULL_MAPPING);
@@ -294,4 +298,30 @@ describe("2,000 distinct item texts", () => {
     console.log(`staging 2,000 distinct item texts: ${ms.toFixed(0)} ms`);
     expect(ms).toBeLessThan(5000);
   }, 30_000);
+});
+
+describe("an item text whose key is longer than an answer key may be", () => {
+  const long = `Kamarbandh ${"jhumka ".repeat(160)}`.trim();
+
+  it("gets no line and no metal question; its row carries the usual 'Choose the item type' error", () => {
+    expect(typeKeyOf(long).length).toBeGreaterThan(MAX_ANSWER_KEY);
+    const r = run(items(long, "Kamarbandh"), {}, {}, CATALOGUE, mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "item.metalType": null }));
+    expect(r.itemTypeLines.map((entry) => entry.key)).toEqual(["kamarbandh"]);
+    const [first] = itemsOf(r);
+    expect(first?.issues.some((issue) => issue.field === "itemType" && issue.message === "Choose the item type")).toBe(true);
+    expect(getImportBlockers(r).blocked).toBe(true);
+  });
+
+  it("Save never sends a key the server refuses", () => {
+    const r = run(items(long, "Kamarbandh", "Hasli"), {}, {}, CATALOGUE, mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "item.metalType": null }));
+    const drafts: Drafts = {
+      types: Object.fromEntries(r.itemTypeLines.map((entry) => [entry.key, { mode: "NEW", name: "Jhumka" } as const])),
+      metals: Object.fromEntries(r.itemTypeLines.map((entry) => [entry.key, "GOLD" as const])),
+      purity: {},
+    };
+    const built = buildItemTypesPatch(r.itemTypeLines, drafts, r.itemTypeList, new Set(), [], {});
+    expect("patch" in built && built.changes).toBe(4);
+    if (!("patch" in built)) return;
+    expect(AnswersPatchSchema.safeParse(built.patch).success).toBe(true);
+  });
 });

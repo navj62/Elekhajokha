@@ -7,11 +7,11 @@ import { z } from "zod";
 import { FIELD_KEYS, LAYOUTS, type FieldKey } from "../ai/fields";
 import type { ColumnMapping, FieldMapping } from "../ai/mappingSchema";
 import { typeName } from "../stage/itemType";
-import { PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "../stage/types";
+import { MAX_ANSWER_KEY, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "../stage/types";
 
 const MAX_KEYS = 2000;
-/** A per-subject answer key. Item-type and metal answers are keyed by the item text's typeKey, which can be long. */
-const key = z.string().min(1).max(1000);
+/** A per-subject answer key. Item-type and metal answers are keyed by the item text's typeKey; a longer one has no line. */
+const key = z.string().min(1).max(MAX_ANSWER_KEY);
 const text = (max: number) => z.string().trim().min(1).max(max);
 const decimal = z.string().trim().regex(/^\d{1,6}(\.\d{1,4})?$/);
 const fieldKey = z.enum(FIELD_KEYS as [FieldKey, ...FieldKey[]]);

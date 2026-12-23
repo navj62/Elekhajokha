@@ -17,7 +17,7 @@ import type { ImportIssue } from "../types";
 import { looksLikeSeveralItems, typeKey, typeName } from "./itemType";
 import { detectMetal } from "./metal";
 import { type Draft, type Run, type TypeRequest, ask, cell, edited, fileCell, has, hasFor, header, newDraft, note, rowAnswer, take } from "./run";
-import { type Metal, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "./types";
+import { MAX_ANSWER_KEY, type Metal, PURITY_ANSWERS, ROW_ANSWER_GRAMS } from "./types";
 
 export type ItemDraft = Draft & {
   rowRef: string;
@@ -86,8 +86,9 @@ function readDescription(run: Run, item: ItemDraft, row: TableRow): TypeRequest 
   const key = text === "" ? "" : typeKey(text);
   const several = text !== "" && looksLikeSeveralItems(text);
   if (several) note(run, "SEVERAL_ITEMS", item.rowNumber);
-  // A text that is several items, or has no type words, is fixed on its row, not on the step.
-  const inLine = key !== "" && !several;
+  // A text that is several items, has no type words, or whose key is too long to be an answer key, is fixed
+  // on its row, not on the step.
+  const inLine = key !== "" && !several && key.length <= MAX_ANSWER_KEY;
 
   const found = detectedMetal(run, item, row, fullText);
   let metal = found.metal;
