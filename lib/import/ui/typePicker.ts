@@ -6,7 +6,8 @@
 //  - ArrowDown / ArrowUp move through the options (ArrowDown opens it);
 //  - Home / End go to the first / last option;
 //  - Enter chooses the highlighted option;
-//  - Escape closes without a change and gives the focus back to the button;
+//  - Escape closes without a change and gives the focus back to the button
+//    (inside a Sheet it closes only the picker: trapEscape);
 //  - Tab closes without a change and lets the focus move on;
 //  - typing filters by labelKey (case, spacing and Unicode form do not matter).
 // At most PICKER_CAP options are shown; the owner types to narrow the rest.
@@ -89,4 +90,27 @@ export function pickerStep(state: PickerState, event: PickerEvent): PickerStep {
       }
     }
   }
+}
+
+/**
+ * Escape inside an open picker closes only the picker. A Sheet (Radix Dialog)
+ * listens for Escape on `document` in the capture phase, so it would close the
+ * whole sheet, and its unsaved edits, before the picker's own key handler runs.
+ * This listens on `window` in the capture phase, which comes first, and stops
+ * the event there when it starts inside the picker. Returns the remover.
+ */
+export function trapEscape(
+  target: Pick<EventTarget, "addEventListener" | "removeEventListener">,
+  isInside: (eventTarget: EventTarget | null) => boolean,
+  onEscape: () => void,
+): () => void {
+  const listener = (event: Event) => {
+    if ((event as KeyboardEvent).key !== "Escape" || !isInside(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    onEscape();
+  };
+  target.addEventListener("keydown", listener, { capture: true });
+  return () => target.removeEventListener("keydown", listener, { capture: true });
 }

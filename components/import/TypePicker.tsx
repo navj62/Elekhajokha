@@ -4,14 +4,15 @@
 // list (D3) with a search box, fully usable from the keyboard. A combobox
 // (WAI-ARIA): the button opens a search box over a listbox; arrows move,
 // Home / End jump, Enter chooses, Escape closes and gives the focus back, Tab
-// moves on. Looks like the app's ThemedSelect, which cannot be opened from the
-// keyboard (docs/import-notes.md, "Found, not fixed"). The behaviour lives in
+// moves on. Inside a Sheet, Escape closes only the picker (trapEscape).
+// Looks like the app's ThemedSelect, which cannot be opened from the keyboard
+// (docs/import-notes.md, "Found, not fixed"). The behaviour lives in
 // lib/import/ui/typePicker.ts (tested there).
 
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { CLOSED, PICKER_CAP, PICKER_TEXTS, type PickerOption, type PickerState, filterOptions, pickerStep } from "@/lib/import/ui/typePicker";
+import { CLOSED, PICKER_CAP, PICKER_TEXTS, type PickerOption, type PickerState, filterOptions, pickerStep, trapEscape } from "@/lib/import/ui/typePicker";
 import { labelKey } from "@/lib/import/stage/itemType";
 
 export default function TypePicker({
@@ -51,6 +52,19 @@ export default function TypePicker({
     };
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
+  }, [state.open]);
+
+  // Escape inside the open picker closes only the picker, also inside a Sheet (which would close itself first).
+  useEffect(() => {
+    if (!state.open) return;
+    return trapEscape(
+      window,
+      (target) => target instanceof Node && box.current !== null && box.current.contains(target),
+      () => {
+        setState(CLOSED);
+        button.current?.focus();
+      },
+    );
   }, [state.open]);
 
   // The highlighted option stays in view while the arrows move.

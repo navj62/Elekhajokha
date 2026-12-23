@@ -2,7 +2,7 @@
 // End, Enter, Escape, Tab, and search by name. Pure.
 
 import { describe, expect, it } from "vitest";
-import { CLOSED, PICKER_CAP, filterOptions, pickerStep, type PickerOption } from "../../../lib/import/ui/typePicker";
+import { CLOSED, PICKER_CAP, filterOptions, pickerStep, trapEscape, type PickerOption } from "../../../lib/import/ui/typePicker";
 
 const options: PickerOption[] = ["Chain", "Anklet", "Earrings", "Nath Set", "कड़ा Set"].map((label, i) => ({ value: label, label, group: i < 3 ? "Standard types" : "Your types" }));
 
@@ -53,5 +53,48 @@ describe("keys", () => {
     expect(pickerStep({ ...open, active: 3 }, { type: "query", query: "set" }).state).toEqual({ open: true, query: "set", active: 0 });
     expect(pickerStep(CLOSED, { type: "open", selected: 2 }).state).toEqual({ open: true, query: "", active: 2 });
     expect(pickerStep(CLOSED, { type: "open", selected: -1 }).state.active).toBe(0);
+  });
+});
+
+describe("Escape inside a Sheet (trapEscape)", () => {
+  const press = (target: EventTarget, key: string) => {
+    const event = new Event("keydown", { bubbles: true, cancelable: true }) as Event & { key: string };
+    Object.defineProperty(event, "key", { value: key });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it("an Escape that starts in the picker closes only the picker: the sheet's own Escape listener never runs", () => {
+    const win = new EventTarget();
+    let pickerClosed = 0;
+    let sheetClosed = 0;
+    const remove = trapEscape(win, (target) => target === win, () => (pickerClosed += 1));
+    // The Sheet's listener comes later in the capture path (Radix listens on document).
+    win.addEventListener("keydown", (event) => {
+      if ((event as Event & { key: string }).key === "Escape") sheetClosed += 1;
+    }, { capture: true });
+    const event = press(win, "Escape");
+    expect(pickerClosed).toBe(1);
+    expect(sheetClosed).toBe(0);
+    expect(event.defaultPrevented).toBe(true);
+    remove();
+    press(win, "Escape");
+    expect(pickerClosed).toBe(1);
+    expect(sheetClosed).toBe(1);
+  });
+
+  it("an Escape outside the picker, and other keys, pass through", () => {
+    const win = new EventTarget();
+    let pickerClosed = 0;
+    let reached = 0;
+    trapEscape(win, () => false, () => (pickerClosed += 1));
+    win.addEventListener("keydown", () => (reached += 1), { capture: true });
+    press(win, "Escape");
+    const inside = new EventTarget();
+    trapEscape(inside, () => true, () => (pickerClosed += 1));
+    inside.addEventListener("keydown", () => (reached += 1));
+    press(inside, "ArrowDown");
+    expect(pickerClosed).toBe(0);
+    expect(reached).toBe(2);
   });
 });
