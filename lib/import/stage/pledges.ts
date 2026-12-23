@@ -28,6 +28,7 @@ import {
   durationPeriodsOption,
 } from "./options";
 import type { StageLayout } from "./types";
+import { ownValue } from "../ownKey";
 
 export type PledgeDraft = Draft & {
   rowRef: string;
@@ -113,7 +114,7 @@ export function pledgeSetup(run: Run): PledgeSetup {
     if (!has(run, `pledge.${field}`)) continue;
     const found = detectDateOrder(column(run, `pledge.${field}`));
     if (found.status === "DMY" || found.status === "MDY") dateOrder[field] = found.status;
-    else if (found.status !== "NOT_NEEDED") dateOrder[field] = run.answers.dateOrder?.[field] ?? "ASK";
+    else if (found.status !== "NOT_NEEDED") dateOrder[field] = ownValue(run.answers.dateOrder, field) ?? "ASK";
   }
 
   const detected = has(run, "pledge.interestRate")
@@ -229,7 +230,7 @@ function readStatus(run: Run, pledge: PledgeDraft, row: TableRow, hasReleaseDate
     return;
   }
   const key = statusKey(String(raw));
-  const status = readStatusWord(String(raw)) ?? run.answers.statusValues?.[key];
+  const status = readStatusWord(String(raw)) ?? ownValue(run.answers.statusValues, key);
   if (status !== undefined) {
     pledge.data.status = status;
     return;

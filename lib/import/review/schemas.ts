@@ -38,9 +38,17 @@ export const typeNameSchema = z
       .refine((name) => !CONTROL.test(name)),
   );
 
-/** A map of per-subject answers; null removes the answer for that subject. */
+/**
+ * A map of per-subject answers; null removes the answer for that subject. Read as its own entries and
+ * rebuilt with Object.fromEntries, so a subject named like an Object.prototype property ("constructor",
+ * "__proto__") is kept as an answer like any other (z.record drops "__proto__" without a word).
+ */
 function answers<T extends z.ZodType>(value: T) {
-  return z.record(key, value.nullable()).refine((map) => Object.keys(map).length <= MAX_KEYS);
+  const isMap = (map: unknown): map is Record<string, unknown> => typeof map === "object" && map !== null && !Array.isArray(map);
+  return z
+    // Anything but a plain object is refused: an array would otherwise read as entries.
+    .preprocess((map) => (isMap(map) ? Object.entries(map) : null), z.array(z.tuple([key, value.nullable()])).max(MAX_KEYS))
+    .transform((entries) => Object.fromEntries(entries) as Record<string, z.infer<T> | null>);
 }
 
 // ─── Mapping ─────────────────────────────────────────────────────────────────
@@ -157,13 +165,14 @@ export function mergeAnswers(current: Record<string, unknown>, patch: AnswersPat
       continue;
     }
     if ((MAP_KEYS as readonly string[]).includes(name)) {
-      const merged: Record<string, unknown> = { ...((next[name] as Record<string, unknown> | undefined) ?? {}) };
+      // A Map, never subject assignment: "__proto__" must stay an answer (lib/import/ownKey.ts).
+      const merged = new Map(Object.entries((next[name] as Record<string, unknown> | undefined) ?? {}));
       for (const [subject, answer] of Object.entries(value as Record<string, unknown>)) {
-        if (answer === null || answer === undefined) delete merged[subject];
-        else merged[subject] = answer;
+        if (answer === null || answer === undefined) merged.delete(subject);
+        else merged.set(subject, answer);
       }
-      if (Object.keys(merged).length === 0) delete next[name];
-      else next[name] = merged;
+      if (merged.size === 0) delete next[name];
+      else next[name] = Object.fromEntries(merged);
       continue;
     }
     next[name] = value;

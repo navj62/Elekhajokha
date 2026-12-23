@@ -16,6 +16,7 @@ import {
   questionIssue,
   toAsciiDigits,
 } from "./result";
+import { ownValue } from "../ownKey";
 
 export type DateOrder = "DMY" | "MDY";
 
@@ -36,7 +37,8 @@ function monthKey(word: string): string {
 }
 
 function monthFromWord(word: string): number | null {
-  return MONTHS[monthKey(word)] ?? null;
+  // An own key only: a word like "constructor" is not a month (lib/import/ownKey.ts).
+  return ownValue(MONTHS, monthKey(word)) ?? null;
 }
 
 function pad(n: number): string {

@@ -325,3 +325,53 @@ describe("an item text whose key is longer than an answer key may be", () => {
     expect(AnswersPatchSchema.safeParse(built.patch).success).toBe(true);
   });
 });
+
+describe("item texts named like Object.prototype properties", () => {
+  const noMetal = mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "item.metalType": null, "item.purity": null });
+  const texts = ["constructor", "toString", "__proto__"];
+
+  it("are lines with no answer until one is given; answers by their keys are read like any other", () => {
+    const open = run(items(...texts), {}, {}, CATALOGUE, noMetal);
+    expect(open.itemTypeLines.map((entry) => [entry.key, entry.decided, entry.needsType, entry.needsMetal])).toEqual([
+      ["constructor", null, true, true],
+      ["tostring", null, true, true],
+      ["proto", null, true, true],
+    ]);
+    // No answer means no metal: before the fix metalByType["constructor"] read Object's constructor as the metal.
+    expect(itemsOf(open).map((item) => item.data.metalType)).toEqual([undefined, undefined, undefined]);
+    const other = run(items(...texts), { metalByType: { tostring: "SILVER" }, itemTypes: { tostring: { action: "MAP", label: "Ring" } } }, {}, CATALOGUE, noMetal);
+    expect(itemsOf(other).map((item) => item.data.metalType)).toEqual([undefined, "SILVER", undefined]);
+    expect(other.itemTypeLines.map((entry) => [entry.key, entry.needsType, entry.needsMetal])).toEqual([
+      ["constructor", true, true],
+      ["tostring", false, false],
+      ["proto", true, true],
+    ]);
+
+    const answers = JSON.parse(
+      JSON.stringify({
+        itemTypes: { constructor: { action: "CREATE", label: "Constructor" }, tostring: { action: "MAP", label: "Ring" }, proto: { action: "CREATE", label: "__proto__" } },
+        metalByType: { constructor: "GOLD", tostring: "SILVER", proto: "GOLD" },
+        purity: { mode: "TABLE", rows: [{ itemType: "Constructor", metal: "GOLD", purity: "91.6" }, { itemType: "Ring", metal: "SILVER", purity: "80" }, { itemType: "__proto__", metal: "GOLD", purity: "75" }] },
+      }),
+    ) as FileAnswers;
+    const r = run(items(...texts), answers, {}, CATALOGUE, noMetal);
+    expect(itemsOf(r).map((item) => [item.data.itemType, item.data.metalType, item.data.purity])).toEqual([
+      ["Constructor", "GOLD", "91.6"],
+      ["Ring", "SILVER", "80"],
+      ["__proto__", "GOLD", "75"],
+    ]);
+    expect(itemSetup(r)).toBeUndefined();
+  });
+
+  it("a status word '__proto__' or 'constructor' is asked, not read from Object.prototype", () => {
+    const withStatus = mapping("ROW_PER_PLEDGE", { ...FULL_MAPPING, "pledge.status": "Status" });
+    const t = table([...FULL_HEADERS, "Status"], [
+      [...fullRow({ No: "P-1" }), "constructor"],
+      [...fullRow({ No: "P-2" }), "__proto__"],
+    ]);
+    const open = run(t, {}, {}, CATALOGUE, withStatus);
+    expect(open.pledges.every((pledge) => pledge.data.status === "ACTIVE")).toBe(true);
+    const answered = run(t, JSON.parse('{"statusValues":{"constructor":"SOLD","__proto__":"RELEASED"}}') as FileAnswers, {}, CATALOGUE, withStatus);
+    expect(answered.pledges.map((pledge) => pledge.data.status)).toEqual(["SOLD", "RELEASED"]);
+  });
+});

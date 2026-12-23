@@ -24,6 +24,7 @@ import {
   REGION_OPTIONS,
   SAME_PERSON_OPTIONS,
 } from "./options";
+import { ownValue } from "../ownKey";
 
 export { ADDRESS_OPTIONS, EXISTING_OPTIONS, INVALID_MOBILE_OPTIONS, REGION_OPTIONS, SAME_PERSON_OPTIONS };
 export const LINKED_NOTICE = "Linked to an existing customer; this file's customer details are ignored.";
@@ -362,7 +363,7 @@ function splitName(run: Run, rows: CustomerRow[], numberOf: ReadonlyMap<number, 
 
   if (byRegion.size > 1) {
     const subject = samePersonRegionSubject(rows[0]?.rowNumber ?? 0);
-    const answer = run.answers.samePerson?.[subject];
+    const answer = ownValue(run.answers.samePerson, subject);
     if (answer === true) return [rows];
     if (answer === undefined) {
       // Kept apart until the owner decides. A shared pledge number is not an answer: it only marks the rows.
@@ -390,7 +391,7 @@ function splitName(run: Run, rows: CustomerRow[], numberOf: ReadonlyMap<number, 
       continue;
     }
     const subject = samePersonAddressSubject(group[0]?.rowNumber ?? 0);
-    const answer = run.answers.samePerson?.[subject];
+    const answer = ownValue(run.answers.samePerson, subject);
     if (answer === false) {
       const dimensions: Dimension[] = [];
       if (addresses.length > 1) dimensions.push((row) => row.addressKey);
@@ -454,7 +455,7 @@ export function stageCustomers(
       if (info.regionLine !== null) lineOf.set(customer.customerRef, info.regionLine);
       if (existing.length === 0) continue;
       const subject = existingCustomerSubject(person[0]?.rowNumber ?? 0);
-      const answer = run.answers.existingCustomers?.[subject];
+      const answer = ownValue(run.answers.existingCustomers, subject);
       if (answer?.action === "LINK" && existing.some((c) => c.id === answer.customerId)) {
         customer.link = { customerId: answer.customerId };
         // The existing record is not changed, so problems with this file's details do not block.

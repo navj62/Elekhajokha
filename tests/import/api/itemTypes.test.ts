@@ -10,7 +10,7 @@ vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: session.cl
 vi.mock("@/lib/prisma", async () => ({ prisma: (await import("./fakeDb")).fakePrisma }));
 
 import { addShop, db, hooks, resetDb } from "./fakeDb";
-import { api, line, staged } from "./harness";
+import { COLUMNS, api, line, staged } from "./harness";
 
 type Line = { key: string; decided: string | null; labels: string[]; name?: string; joins?: unknown };
 type Stage = { itemTypeLines?: Line[]; itemTypeList?: { label: string; source: string }[]; openQuestions: { id: string }[] };
@@ -202,5 +202,48 @@ describe("one shop's item types never reach another shop", () => {
     const labels = stageOf((await api.read(own, "?itemTypes=1")).body).itemTypeList?.map((entry) => entry.label) ?? [];
     expect(labels).toContain("Payal-B");
     expect(labels).not.toContain("Kamarbandh");
+  });
+});
+
+describe("item texts named like Object.prototype properties (review fix)", () => {
+  it("type, metal and purity for 'constructor', 'toString' and '__proto__' are saved and read back", async () => {
+    const fields = { ...COLUMNS, "item.metalType": undefined, "item.purity": undefined };
+    const id = await staged([line({ No: "1", Item: "constructor" }), line({ No: "2", Item: "toString" }), line({ No: "3", Item: "__proto__" })], "ROW_PER_PLEDGE", fields);
+    const open = stageOf((await api.read(id, "?itemTypes=1")).body).itemTypeLines as unknown as { key: string; needsType: boolean; needsMetal: boolean }[];
+    expect(open.map((entry) => [entry.key, entry.needsType, entry.needsMetal])).toEqual([
+      ["constructor", true, true],
+      ["tostring", true, true],
+      ["proto", true, true],
+    ]);
+    const saved = await api.answers(id, {
+      itemTypes: { constructor: { action: "CREATE", label: "Constructor" }, tostring: { action: "MAP", label: "Ring" }, proto: { action: "CREATE", label: "__proto__" } },
+      metalByType: { constructor: "GOLD", tostring: "SILVER", proto: "GOLD" },
+      purity: {
+        mode: "TABLE",
+        rows: [
+          { itemType: "Constructor", metal: "GOLD", purity: "91.6" },
+          { itemType: "Ring", metal: "SILVER", purity: "80" },
+          { itemType: "__proto__", metal: "GOLD", purity: "75" },
+        ],
+      },
+    });
+    expect(saved.status).toBe(200);
+    const stored = JSON.parse(JSON.stringify(importRow(id).fileAnswers)) as { itemTypes: object; metalByType: object };
+    expect(Object.keys(stored.itemTypes)).toEqual(["constructor", "tostring", "proto"]);
+    expect(Object.keys(stored.metalByType)).toEqual(["constructor", "tostring", "proto"]);
+
+    const read = await api.read(id, "?itemTypes=1");
+    const lines = stageOf(read.body).itemTypeLines as unknown as { key: string; decided: string; labels: string[]; needsMetal: boolean }[];
+    expect(lines.map((entry) => [entry.key, entry.decided, entry.labels, entry.needsMetal])).toEqual([
+      ["constructor", "CREATE", ["Constructor"], false],
+      ["tostring", "MAP", ["Ring"], false],
+      ["proto", "CREATE", ["__proto__"], false],
+    ]);
+    expect([2, 3, 4].map((rowNumber) => itemValues(rowNumber)?.values).map((values) => [values?.itemType, values?.metalType, values?.purity])).toEqual([
+      ["Constructor", "GOLD", "91.6"],
+      ["Ring", "SILVER", "80"],
+      ["__proto__", "GOLD", "75"],
+    ]);
+    expect(stageOf(read.body).openQuestions.map((question) => question.id)).not.toContain("ITEM_SETUP");
   });
 });

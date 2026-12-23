@@ -23,6 +23,7 @@
 import { cleanItemText, catalogueMatcher, labelKey, typeName } from "./itemType";
 import type { Run, TypeRequest } from "./run";
 import type { ItemTypeEntry, ItemTypeLine } from "./types";
+import { ownValue } from "../ownKey";
 
 /** Error on a row whose own type is no longer in the shared list (deleted, or its line left the import). */
 export const OWN_TYPE_GONE = "This item type is not in the list any more. Choose another.";
@@ -82,7 +83,7 @@ export function settleItemTypes(run: Run): SettledItemTypes {
   // name, whatever its case, spacing or Unicode form, spelled as the first item to use it writes it.
   const newTypes = new Map<string, string>();
   for (const request of run.typeRequests) {
-    const answer = request.inLine ? answers[request.key] : undefined;
+    const answer = request.inLine ? ownValue(answers, request.key) : undefined;
     if (answer?.action !== "CREATE") continue;
     const name = typeName(answer.label);
     const key = labelKey(name);
@@ -100,7 +101,7 @@ export function settleItemTypes(run: Run): SettledItemTypes {
   };
 
   for (const state of states.values()) {
-    const answer = answers[state.key];
+    const answer = ownValue(answers, state.key);
     if (answer?.action === "MAP") {
       const label = resolve(answer.label);
       if (label === null) state.answerGone = true;

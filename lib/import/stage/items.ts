@@ -27,6 +27,7 @@ export type ItemDraft = Draft & {
 };
 
 import { HEAVY_GOLD_OPTIONS, PURITY_OPTIONS, SINGLE_WEIGHT_OPTIONS, TOLA_OPTIONS, WEIGHT_UNIT_OPTIONS } from "./options";
+import { ownValue } from "../ownKey";
 
 export { PURITY_OPTIONS, SINGLE_WEIGHT_OPTIONS, TOLA_OPTIONS, WEIGHT_UNIT_OPTIONS };
 
@@ -92,7 +93,7 @@ function readDescription(run: Run, item: ItemDraft, row: TableRow): TypeRequest 
 
   const found = detectedMetal(run, item, row, fullText);
   let metal = found.metal;
-  if (metal === null && !found.failed && inLine) metal = run.answers.metalByType?.[key] ?? null;
+  if (metal === null && !found.failed && inLine) metal = ownValue(run.answers.metalByType, key) ?? null;
   if (metal === null && !found.failed && inLine) item.pending.add("metalType");
   if (metal !== null) item.data.metalType = metal;
 
@@ -161,7 +162,7 @@ function readWeight(run: Run, item: ItemDraft, field: "grossWeight" | "netWeight
     }
 
     if (amount !== null && word !== undefined) {
-      const answer = run.answers.weightUnits?.[word];
+      const answer = ownValue(run.answers.weightUnits, word);
       if (answer === undefined) {
         item.pending.add(field);
         ask(run, {

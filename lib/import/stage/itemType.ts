@@ -8,6 +8,7 @@
 // into the "Item setup" table, one line per distinct text.
 
 import { cleanText, toAsciiDigits } from "../normalize/result";
+import { ownValue } from "../ownKey";
 import { detectMetal, metalOfWord } from "./metal";
 import type { CatalogueItemType, Metal } from "./types";
 
@@ -221,7 +222,7 @@ export function catalogueMatcher(catalogue: readonly CatalogueItemType[]) {
     suggest(text: string, metal: Metal | null = null): string | null {
       const words = new Set(typeWords(text));
       for (const word of [...words]) {
-        const hint = SUGGESTED_AS[word];
+        const hint = ownValue(SUGGESTED_AS, word);
         if (hint !== undefined) words.add(hint);
       }
       // Only one-word types: a word of the text names them.

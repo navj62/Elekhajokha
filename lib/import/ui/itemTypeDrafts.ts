@@ -7,6 +7,7 @@
 // Names are compared with labelKey only, the one comparison of type names
 // (lib/import/stage/itemType.ts); the server checks everything again.
 
+import { ownValue } from "../ownKey";
 import { labelKey, typeName } from "../stage/itemType";
 import type { ItemTypeEntry, ItemTypeLine, Metal, PurityAnswer } from "../stage/types";
 import { isDecimalText, purityKey } from "./answerOptions";
@@ -55,7 +56,7 @@ export function savedChoice(line: ItemTypeLine): LineChoice | null {
  * suggestion (marked Suggested; never stored unless the line was seen, A12).
  */
 export function shownChoice(line: ItemTypeLine, drafts: Drafts): { choice: LineChoice | null; suggested: boolean } {
-  const own = drafts.types[line.key];
+  const own = ownValue(drafts.types, line.key);
   if (own) return { choice: own, suggested: false };
   const saved = savedChoice(line);
   if (saved) return { choice: saved, suggested: false };
@@ -72,7 +73,7 @@ function sameChoice(a: LineChoice | null, b: LineChoice | null): boolean {
 
 /** A line's draft differs from what is saved. */
 export const isChanged = (line: ItemTypeLine, drafts: Drafts): boolean => {
-  const own = drafts.types[line.key];
+  const own = ownValue(drafts.types, line.key);
   return own !== undefined && !sameChoice(own, savedChoice(line));
 };
 
@@ -128,7 +129,7 @@ export function typeOptions(list: readonly ItemTypeEntry[], newNames: ReadonlyMa
 /** The notes under a line, worked out live from the drafts. */
 export function lineNotes(line: ItemTypeLine, lines: readonly ItemTypeLine[], drafts: Drafts, list: readonly ItemTypeEntry[]): string[] {
   const notes: string[] = [];
-  const own = drafts.types[line.key];
+  const own = ownValue(drafts.types, line.key);
   const { choice } = shownChoice(line, drafts);
   const shop = shopTypes(list);
   const newNames = newTypeNames(lines, drafts, list);
@@ -179,9 +180,9 @@ export function inFilter(line: ItemTypeLine, drafts: Drafts, filter: LineFilter,
     case "OPEN":
       return line.needsType || line.needsMetal;
     case "AUTO":
-      return line.decided === "AUTO" && drafts.types[line.key] === undefined;
+      return line.decided === "AUTO" && ownValue(drafts.types, line.key) === undefined;
     case "UNSAVED":
-      return isChanged(line, drafts) || drafts.metals[line.key] !== undefined;
+      return isChanged(line, drafts) || ownValue(drafts.metals, line.key) !== undefined;
     case "NEW": {
       const { choice } = shownChoice(line, drafts);
       return choice?.mode === "NEW" && !shopTypes(list).has(labelKey(choice.name));
@@ -216,45 +217,46 @@ export function buildItemTypesPatch(
 ): SaveResult {
   const shop = shopTypes(list);
   const newNames = newTypeNames(lines, drafts, list);
-  const itemTypes: Record<string, { action: "MAP" | "CREATE"; label: string }> = {};
-  const metalByType: Record<string, Metal> = {};
+  // Maps, never key assignment: a key can be "constructor" or another Object.prototype name (lib/import/ownKey.ts).
+  const itemTypes = new Map<string, { action: "MAP" | "CREATE"; label: string }>();
+  const metalByType = new Map<string, Metal>();
   const wrong: string[] = [];
 
   for (const line of lines) {
-    const own = drafts.types[line.key];
+    const own = ownValue(drafts.types, line.key);
     if (own !== undefined && isChanged(line, drafts)) {
       if (choiceProblem(own) !== null) {
         wrong.push(line.key);
         continue;
       }
-      if (own.mode === "NEW") itemTypes[line.key] = { action: "CREATE", label: typeName(own.name) };
+      if (own.mode === "NEW") itemTypes.set(line.key, { action: "CREATE", label: typeName(own.name) });
       else if (own.label !== null) {
         const isNew = newTypeOf(own, shop, newNames) !== null;
-        itemTypes[line.key] = { action: isNew ? "CREATE" : "MAP", label: typeName(own.label) };
+        itemTypes.set(line.key, { action: isNew ? "CREATE" : "MAP", label: typeName(own.label) });
       }
     } else if (own === undefined && line.needsType && line.suggestedType !== undefined && seen.has(line.key)) {
-      itemTypes[line.key] = { action: "MAP", label: line.suggestedType };
+      itemTypes.set(line.key, { action: "MAP", label: line.suggestedType });
     }
-    const metal = drafts.metals[line.key];
-    if (line.needsMetal && metal !== undefined) metalByType[line.key] = metal;
+    const metal = ownValue(drafts.metals, line.key);
+    if (line.needsMetal && metal !== undefined) metalByType.set(line.key, metal);
   }
   if (wrong.length > 0) return { problem: ITEM_TYPE_TEXTS.fixLines, keys: wrong };
 
   const typed = purityRows
-    .map((pair) => ({ ...pair, purity: (drafts.purity[purityKey(pair.itemType, pair.metal)] ?? "").trim() }))
+    .map((pair) => ({ ...pair, purity: (ownValue(drafts.purity, purityKey(pair.itemType, pair.metal)) ?? "").trim() }))
     .filter((pair) => pair.purity !== "");
   if (typed.some((pair) => !isDecimalText(pair.purity))) return { problem: ITEM_TYPE_TEXTS.purity, keys: [] };
 
   const patch: AnswersPatchBody = {};
-  if (Object.keys(itemTypes).length > 0) patch.itemTypes = itemTypes;
-  if (Object.keys(metalByType).length > 0) patch.metalByType = metalByType;
+  if (itemTypes.size > 0) patch.itemTypes = Object.fromEntries(itemTypes);
+  if (metalByType.size > 0) patch.metalByType = Object.fromEntries(metalByType);
   if (typed.length > 0) {
     // The purity answer is replaced whole on the server: keep the stored pairs, replace the same type and metal.
     const before: PurityAnswer | undefined = stored.purity;
     const kept = before?.mode === "TABLE" ? before.rows.filter((row) => !typed.some((t) => labelKey(t.itemType) === labelKey(row.itemType) && t.metal === row.metal)) : [];
     patch.purity = { mode: "TABLE", rows: [...kept.map((row) => ({ ...row })), ...typed] };
   }
-  return { patch, changes: Object.keys(itemTypes).length + Object.keys(metalByType).length + typed.length };
+  return { patch, changes: itemTypes.size + metalByType.size + typed.length };
 }
 
 /** Unsaved changes the owner made (for the leave warning and the "Not saved" filter); suggestions are not counted. */

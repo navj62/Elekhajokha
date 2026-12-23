@@ -153,3 +153,12 @@ describe("detectDateOrder", () => {
     expect(detectDateOrder(["03/04/2026", "13/04/2026", "05/06/2026"])).toEqual({ status: "DMY" });
   });
 });
+
+describe("a month word named like an Object.prototype property", () => {
+  it("is not a month", () => {
+    for (const text of ["3 constructor 2026", "3 toString 2026", "constructor 3, 2026"]) {
+      const result = normalizeDate(text, ctx);
+      expect(isIssue(result) ? result.message : result).toBe("Month name not recognised");
+    }
+  });
+});

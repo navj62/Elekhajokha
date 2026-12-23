@@ -5,6 +5,7 @@
 // ACTIVE. OVERDUE is never produced. Also reads compounding-period words.
 
 import { cleanText } from "../normalize/result";
+import { ownValue } from "../ownKey";
 import type { Compounding, StagedStatus } from "./types";
 
 const STATUS_WORDS: Record<string, StagedStatus> = {
@@ -28,7 +29,7 @@ export function statusKey(text: string): string {
 
 /** A status cell's meaning, or null when the word is not known (the owner is asked once per word). */
 export function readStatusWord(text: string): StagedStatus | null {
-  return STATUS_WORDS[statusKey(text)] ?? null;
+  return ownValue(STATUS_WORDS, statusKey(text)) ?? null;
 }
 
 export function deriveStatus(hasReleaseDate: boolean): StagedStatus {
@@ -52,5 +53,5 @@ const COMPOUNDING_WORDS: Record<string, Compounding> = {
 /** Known words become the enum value; anything else is passed on for the schema to reject. */
 export function readCompounding(text: string): string {
   const key = statusKey(text);
-  return COMPOUNDING_WORDS[key] ?? key.toUpperCase();
+  return ownValue(COMPOUNDING_WORDS, key) ?? key.toUpperCase();
 }

@@ -17,6 +17,7 @@ import { Card, btnPrimary, btnSecondary } from "@/components/ui/DetailParts";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { cn } from "@/lib/utils";
 import { importApi, type ApiFailure } from "@/lib/import/ui/api";
+import { ownValue } from "@/lib/import/ownKey";
 import { purityKey } from "@/lib/import/ui/answerOptions";
 import {
   type Drafts,
@@ -292,7 +293,7 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
                           className={inputClass}
                           inputMode="decimal"
                           autoComplete="off"
-                          value={drafts.purity[key] ?? ""}
+                          value={ownValue(drafts.purity, key) ?? ""}
                           onChange={(event) => setDrafts((previous) => ({ ...previous, purity: { ...previous.purity, [key]: event.target.value } }))}
                         />
                       </li>
@@ -339,10 +340,10 @@ function LineCard({
   onMetal: (metal: "GOLD" | "SILVER") => void;
 }) {
   const { choice, suggested } = shownChoice(line, drafts);
-  const own = drafts.types[line.key];
+  const own = ownValue(drafts.types, line.key);
   const problem = own === undefined ? null : choiceProblem(own);
   const notes = lineNotes(line, lines, drafts, list);
-  const changed = isChanged(line, drafts) || drafts.metals[line.key] !== undefined;
+  const changed = isChanged(line, drafts) || ownValue(drafts.metals, line.key) !== undefined;
   const auto = line.decided === "AUTO" && own === undefined;
   const nameId = `type-name-${line.key.replace(/\W+/g, "-")}-${line.exampleRows[0] ?? 0}`;
   const examples = `${line.rowCount === 1 ? "row" : "rows"} ${line.exampleRows.join(", ")}${line.rowCount > line.exampleRows.length ? " and more" : ""}`;
@@ -414,7 +415,7 @@ function LineCard({
           <span className="text-[13px] font-semibold text-foreground">Metal</span>
           <div className="grid grid-cols-2 gap-2" role="group" aria-label={`Metal of ${line.text}`}>
             {(["GOLD", "SILVER"] as const).map((metal) => (
-              <OptionButton key={metal} selected={drafts.metals[line.key] === metal} disabled={busy} onClick={() => onMetal(metal)}>
+              <OptionButton key={metal} selected={ownValue(drafts.metals, line.key) === metal} disabled={busy} onClick={() => onMetal(metal)}>
                 {METAL_LABEL[metal]}
               </OptionButton>
             ))}
