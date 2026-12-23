@@ -135,18 +135,21 @@ model PledgeItemType {
   // the thing that actually holds the line (same two-layer shape as the
   // pledge-delete audit guard — the DB enforces, the route explains).
   //
-  // What it deliberately does NOT cover, so this is documented rather than
-  // silently assumed:
-  //   - It is CASE-SENSITIVE. "Ring" and "ring" are two distinct rows to
-  //     Postgres. The app check is case-insensitive (ILIKE) and stays stricter.
-  //   - It does NOT prevent duplicate SYSTEM DEFAULTS. Those rows have
-  //     userId = NULL, and Postgres treats NULLs as DISTINCT in a unique index,
-  //     so ("Ring", NULL) can repeat. Defaults are written only by
-  //     prisma/seed-defaults.ts, which is itself idempotent check-then-create
-  //     and operator-run — not a user-reachable path.
-  //   - It does NOT stop a custom label from shadowing a system default
-  //     (different userId ⇒ different key). Only the app check blocks that,
-  //     and 5 such rows already exist in production from a one-off import.
+  // Additional DB-level constraints live in migration
+  // 20261223000000_pledge_item_type_case_constraints (Prisma cannot represent
+  // partial or expression indexes in schema.prisma):
+  //   - UNIQUE INDEX (userId, lower(label)) WHERE userId IS NOT NULL — closes
+  //     the same-user case-insensitive duplicate race (concurrent POST/import).
+  //   - UNIQUE INDEX (lower(label)) WHERE userId IS NULL — prevents duplicate
+  //     system defaults under concurrent seed runs.
+  //   - TRIGGER pledge_item_type_no_default_shadow — prevents new custom types
+  //     from sharing a lowercase label with any system default. Five pre-existing
+  //     shadow rows from a one-off import are grandfathered in (the trigger only
+  //     fires on INSERT/UPDATE, not on existing rows).
+  //
+  // The @@unique below is case-sensitive. "Ring" and "ring" for the same user
+  // are caught by the partial index above, not by this one, but this one still
+  // enforces exact-case uniqueness and is what Prisma knows about.
   @@unique([userId, label])
   @@index([userId])
   @@index([isDefault])
