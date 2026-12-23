@@ -10,7 +10,7 @@
 ## Fix on main
 
 - [ ] `SOLD` pledges shown as still owed: customer portal (`app/view/[token]/page.tsx`) and the customer page "Outstanding".
-- [x] Item-types API (`app/api/item-types/route.ts`) only trims labels, and the unique index is exact, so a label differing only in inner spaces can be created as a duplicate; collapse inner spaces before the check. **Fixed: `normalizeItemTypeLabel` collapses inner spaces before the duplicate check.**
+- [x] Item-types API (`app/api/item-types/route.ts`) only trims labels, and the unique index is exact, so a label differing only in inner spaces can be created as a duplicate; collapse inner spaces before the check. **Fixed: `normalizeItemTypeLabel` trims and collapses inner spaces and keeps the owner's spelling (no case change, so "22K Ring" and "SBI" are stored as typed). The POST refuses a label whose `itemTypeLabelKey` (trimmed, spaces collapsed, lower-cased) matches any default or the shop's own type, including saved labels with irregular spacing. Saved labels were not changed.**
 - [ ] ThemedSelect cannot be opened from the keyboard (`components/ui/ThemedSelect.tsx`; details in `docs/import-notes.md`, Phase 5 "Found, not fixed").
 - [ ] ThemedDatePicker highlights the wrong 'today' between 00:00 and 05:30 IST (`components/ui/ThemedDatePicker.tsx:154`; display only, the value it sends is correct).
 - [x] Item-types API: deleting a custom type does not check whether it is used (`app/api/item-types/[id]/route.ts`). **Fixed: DELETE checks `pledgeItem.count` + `inventoryItem.count` and returns 409 `IN_USE` when > 0.** Race condition (same label created by concurrent import insert) addressed by the DB-level unique constraint migration (see Phase 7 below).

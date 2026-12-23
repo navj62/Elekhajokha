@@ -1,14 +1,18 @@
 /**
- * Canonical label form for PledgeItemType rows.
+ * Stored label form for PledgeItemType rows: the owner's spelling, tidied.
  *
- * "gold  ring", "GOLD RING", and "Gold Ring" all produce "Gold Ring".
- * Order of operations matters: lowercase first so the \b capitalise pass
- * operates on a uniform string, with no interaction between the two steps.
+ * Trims the ends and collapses every run of whitespace to one space. Case is
+ * kept exactly as typed — "22K Ring" stays "22K Ring", "SBI" stays "SBI".
  */
 export function normalizeItemTypeLabel(raw: string): string {
-  return raw
-    .trim()
-    .replace(/\s+/g, " ")
-    .toLowerCase()
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+  return raw.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Comparison key for duplicate checks: two labels are the same item type when
+ * their keys are equal, i.e. they differ only in case or spacing. Never store
+ * this value — it is for comparing only.
+ */
+export function itemTypeLabelKey(raw: string): string {
+  return normalizeItemTypeLabel(raw).toLowerCase();
 }

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
-import { normalizeItemTypeLabel } from "@/lib/normalizeItemTypeLabel";
+import { itemTypeLabelKey, normalizeItemTypeLabel } from "@/lib/normalizeItemTypeLabel";
 import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 export async function GET() {
@@ -56,17 +56,20 @@ export async function POST(req: NextRequest) {
     if (!label) return NextResponse.json({ error: "Label is required" }, { status: 400 });
     if (label.length > 50) return NextResponse.json({ error: "Max 50 characters" }, { status: 400 });
 
-    // Layer 1 — the RULE. Stricter than the DB constraint on purpose: it is
-    // case-insensitive, and it also rejects a label that collides with a system
-    // default (which the constraint cannot see, since defaults live under a
-    // different userId). This is what produces the friendly 409 in the normal
-    // case. It is check-then-act, so it cannot be the guarantee.
-    const duplicate = await prisma.pledgeItemType.findFirst({
-      where: {
-        label: { equals: label, mode: "insensitive" },
-        OR: [{ isDefault: true }, { userId: user.id }],
-      },
+    // Layer 1 — the RULE. Stricter than the DB constraint on purpose: it
+    // ignores case and spacing, and it also rejects a label that collides with
+    // a system default (which the constraint cannot see, since defaults live
+    // under a different userId). Compared in code on itemTypeLabelKey so a
+    // saved label with irregular inner spacing still counts. This is what
+    // produces the friendly 409 in the normal case. It is check-then-act, so
+    // it cannot be the guarantee — and the DB index is exact-case, so a
+    // case-only race is not closed (see docs/import-open-items.md).
+    const visible = await prisma.pledgeItemType.findMany({
+      where: { OR: [{ isDefault: true }, { userId: user.id }] },
+      select: { label: true },
     });
+    const key = itemTypeLabelKey(label);
+    const duplicate = visible.some((t) => itemTypeLabelKey(t.label) === key);
     if (duplicate) {
       return NextResponse.json(
         { error: "DUPLICATE", message: "This item type already exists." },

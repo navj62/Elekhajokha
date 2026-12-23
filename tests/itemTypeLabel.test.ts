@@ -1,23 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { normalizeItemTypeLabel } from "@/lib/normalizeItemTypeLabel";
+import { itemTypeLabelKey, normalizeItemTypeLabel } from "@/lib/normalizeItemTypeLabel";
 
 describe("normalizeItemTypeLabel", () => {
-  describe("title-case — the three canonical inputs all round-trip to the same label", () => {
-    it("lowercases and capitalises 'gold  ring' (extra space)", () => {
-      expect(normalizeItemTypeLabel("gold  ring")).toBe("Gold Ring");
-    });
-
-    it("lowercases and capitalises 'GOLD RING' (all-caps)", () => {
-      expect(normalizeItemTypeLabel("GOLD RING")).toBe("Gold Ring");
-    });
-
-    it("leaves 'Gold Ring' unchanged", () => {
-      expect(normalizeItemTypeLabel("Gold Ring")).toBe("Gold Ring");
-    });
-
-    it("lowercases interior letters of a word — 'RING' → 'Ring', not 'RiNG'", () => {
-      expect(normalizeItemTypeLabel("RING")).toBe("Ring");
-    });
+  describe("keeps the owner's spelling", () => {
+    const kept = ["22K Ring", "SBI", "gold ring", "GOLD RING", "kaMARBANDH cHaIn", "Ring", "Bangle Set"];
+    for (const label of kept) {
+      it(`leaves "${label}" as typed`, () => {
+        expect(normalizeItemTypeLabel(label)).toBe(label);
+      });
+    }
   });
 
   describe("whitespace handling", () => {
@@ -32,42 +23,43 @@ describe("normalizeItemTypeLabel", () => {
     it("collapses tabs and newlines too", () => {
       expect(normalizeItemTypeLabel("Bangle\t\nSet")).toBe("Bangle Set");
     });
-  });
 
-  describe("multi-word inputs", () => {
-    it("capitalises every word", () => {
-      expect(normalizeItemTypeLabel("gold coin ring")).toBe("Gold Coin Ring");
+    it("tidies spacing without touching case", () => {
+      expect(normalizeItemTypeLabel("  22K   Ring ")).toBe("22K Ring");
     });
 
-    it("handles all-caps multi-word", () => {
-      expect(normalizeItemTypeLabel("KAMARBANDH CHAIN")).toBe("Kamarbandh Chain");
-    });
-
-    it("handles mixed-case multi-word", () => {
-      expect(normalizeItemTypeLabel("kaMARBANDH cHaIn")).toBe("Kamarbandh Chain");
-    });
-  });
-
-  describe("single-word inputs", () => {
-    it("capitalises 'ring'", () => {
-      expect(normalizeItemTypeLabel("ring")).toBe("Ring");
-    });
-
-    it("title-cases 'NECKLACE'", () => {
-      expect(normalizeItemTypeLabel("NECKLACE")).toBe("Necklace");
-    });
-
-    it("leaves 'Ring' unchanged", () => {
-      expect(normalizeItemTypeLabel("Ring")).toBe("Ring");
+    it("returns an empty string for whitespace only", () => {
+      expect(normalizeItemTypeLabel(" \t ")).toBe("");
     });
   });
 
   describe("idempotency — normalising a normalised label is a no-op", () => {
-    const labels = ["Ring", "Gold Ring", "Bangle Set", "Kamarbandh Chain"];
-    for (const label of labels) {
+    for (const label of ["Ring", "22K Ring", "SBI", "Bangle Set"]) {
       it(`normalizeItemTypeLabel("${label}") === "${label}"`, () => {
-        expect(normalizeItemTypeLabel(label)).toBe(label);
+        expect(normalizeItemTypeLabel(normalizeItemTypeLabel(label))).toBe(label);
       });
     }
+  });
+});
+
+describe("itemTypeLabelKey — duplicate detection", () => {
+  it("treats labels differing only in case as the same", () => {
+    expect(itemTypeLabelKey("Ring")).toBe(itemTypeLabelKey("ring"));
+    expect(itemTypeLabelKey("SBI")).toBe(itemTypeLabelKey("sbi"));
+    expect(itemTypeLabelKey("22K Ring")).toBe(itemTypeLabelKey("22k RING"));
+  });
+
+  it("treats labels differing only in spacing as the same", () => {
+    expect(itemTypeLabelKey("Bangle Set")).toBe(itemTypeLabelKey("  Bangle   Set "));
+  });
+
+  it("matches a saved label with irregular spacing", () => {
+    expect(itemTypeLabelKey("Bangle  Set")).toBe(itemTypeLabelKey("bangle set"));
+  });
+
+  it("keeps genuinely different labels apart", () => {
+    expect(itemTypeLabelKey("Ring")).not.toBe(itemTypeLabelKey("Rings"));
+    expect(itemTypeLabelKey("22K Ring")).not.toBe(itemTypeLabelKey("18K Ring"));
+    expect(itemTypeLabelKey("BangleSet")).not.toBe(itemTypeLabelKey("Bangle Set"));
   });
 });
