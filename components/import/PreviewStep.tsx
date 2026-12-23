@@ -16,6 +16,7 @@ import { Card, btnPrimary, btnSecondary } from "@/components/ui/DetailParts";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { cn } from "@/lib/utils";
 import { importApi, type ApiFailure } from "@/lib/import/ui/api";
+import { browserStorage, clearStoredDrafts } from "@/lib/import/ui/draftStore";
 import { LOCAL_MESSAGES, messageFor } from "@/lib/import/ui/messages";
 import { cellText, clampPage, pageCount, reresolve, rowFlags, rowTitle, valueText } from "@/lib/import/ui/rowState";
 import { itemTypesOpen, plainQuestions } from "@/lib/import/ui/steps";
@@ -142,6 +143,8 @@ export default function PreviewStep({ ctx }: { ctx: FlowContext }) {
     if (result === "busy") return;
     setConfirmImport(false);
     if (result.ok) {
+      // The import is committing: the Item types step's stored choices are done with (O1).
+      clearStoredDrafts(browserStorage(), importId);
       markAutoRun(importId);
       ctx.reload();
       return;

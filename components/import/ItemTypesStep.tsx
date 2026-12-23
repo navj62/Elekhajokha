@@ -6,11 +6,12 @@
 // it), then the metal where the file does not say, then the purity per type
 // and metal. Settled here, before any row is fixed: the Preview opens once
 // nothing is open. 50 lines per page with search and filters; the owner's
-// choices are kept across pages and saved with one Save (one request). Only
+// choices are kept across pages and saved with one Save (one request), and
+// kept in this tab's sessionStorage until then (owner decision O1). Only
 // the documented suggestion is pre-selected, marked Suggested, and stored only
 // for lines that were on screen.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import StickyActions from "@/components/ui/StickyActions";
 import { Card, btnPrimary, btnSecondary } from "@/components/ui/DetailParts";
@@ -19,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { importApi, type ApiFailure } from "@/lib/import/ui/api";
 import { ownValue } from "@/lib/import/ownKey";
 import { purityKey } from "@/lib/import/ui/answerOptions";
+import { DRAFT_TEXTS, browserStorage, restoreStoredDrafts, settleSave, writeStoredDrafts } from "@/lib/import/ui/draftStore";
 import {
   type Drafts,
   EMPTY_DRAFTS,
@@ -28,7 +30,6 @@ import {
   ITEM_TYPE_TEXTS,
   buildItemTypesPatch,
   choiceProblem,
-  draftsAfterSave,
   inFilter,
   isChanged,
   isUnfinished,
@@ -85,6 +86,12 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
   const [requestedPage, setRequestedPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [wrong, setWrong] = useState<ReadonlySet<string>>(new Set());
+  // O1: the revision the lines on screen were read at; the stored choices are stamped with it.
+  const [linesRevision, setLinesRevision] = useState<number | null>(null);
+  // Restored once per visit, when the lines first arrive (a ref: StrictMode's second effect run must not redo it).
+  const restored = useRef(false);
+  const [storeReady, setStoreReady] = useState(false);
+  const [draftNote, setDraftNote] = useState<keyof typeof DRAFT_TEXTS | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -94,13 +101,28 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
       if (result.ok) {
         setLines(result.data.stage?.itemTypeLines ?? []);
         setList(result.data.stage?.itemTypeList ?? []);
+        setLinesRevision(result.data.revision);
         setFailure(null);
+        if (!restored.current) {
+          restored.current = true;
+          // Compared with the revision these lines were read at: another tab may have changed the import.
+          const back = restoreStoredDrafts(browserStorage(), importId, result.data.revision);
+          if (back.drafts !== null) setDrafts(back.drafts);
+          setDraftNote(back.note);
+          setStoreReady(true);
+        }
       } else setFailure(result);
     })();
     return () => {
       live = false;
     };
   }, [importId, read.revision, refresh]);
+
+  // Every change of the choices is kept in this tab's storage (only once the stored ones were read).
+  useEffect(() => {
+    if (!storeReady || linesRevision === null) return;
+    writeStoredDrafts(browserStorage(), importId, linesRevision, drafts);
+  }, [storeReady, importId, linesRevision, drafts]);
 
   const all = lines ?? [];
   const purityRows = stage?.openQuestions.find((question) => question.kind === "ITEM_SETUP")?.purityRows ?? NO_PAIRS;
@@ -160,13 +182,17 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
     setWrong(new Set());
     const reply = await ctx.stageChange(() => importApi.answers(importId, result.patch));
     if (!reply) return;
-    if (!reply.ok) {
-      if (reply.code !== "CONFLICT") setError(messageFor(reply));
+    // On a failure (a 409 included) the choices stay, on screen and stored.
+    const settled = settleSave(browserStorage(), importId, drafts, result.patch, reply);
+    if (!reply.ok || settled === null) {
+      if (!reply.ok && reply.code !== "CONFLICT") setError(messageFor(reply));
       return;
     }
     // What the owner chose went in this one request: the saved lines are read again. An unfinished choice was
-    // not sent and stays.
-    setDrafts((previous) => draftsAfterSave(previous, result.patch));
+    // not sent and stays, stored under the new revision.
+    setDrafts(settled.drafts);
+    setLinesRevision(settled.revision);
+    setDraftNote(null);
     setSeen(new Set(seenNow));
   }
 
@@ -178,6 +204,8 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
             Each line is one item name from your file. Choose the type it is: one you already have, or a new type. Then choose the metal
             where the file does not say, and the purity for each type and metal.
           </p>
+
+          {draftNote && <InfoNote tone={draftNote === "cleared" ? "check" : undefined}>{DRAFT_TEXTS[draftNote]}</InfoNote>}
 
           {!itemTypesOpen(stage) && lines !== null && (
             <InfoNote>

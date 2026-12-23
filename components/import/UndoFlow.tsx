@@ -11,6 +11,7 @@ import Sheet from "@/components/ui/Sheet";
 import { btnPrimary, btnSecondary } from "@/components/ui/DetailParts";
 import { cn } from "@/lib/utils";
 import { importApi, type ApiResult } from "@/lib/import/ui/api";
+import { browserStorage, clearStoredDrafts } from "@/lib/import/ui/draftStore";
 import { messageFor } from "@/lib/import/ui/messages";
 import type { MutationGate } from "@/lib/import/ui/mutationGate";
 import type { CommitCounts, UndoReason, UndoReply } from "@/lib/import/ui/types";
@@ -59,6 +60,8 @@ export default function UndoFlow({
     setRunning(false);
     if (result === "busy") return;
     if (result.ok) {
+      // Nothing of this import is in review any more: its stored Item types choices go too (O1).
+      clearStoredDrafts(browserStorage(), importId);
       // The owner reads what was removed first; the page refreshes when the sheet closes.
       setOutcome({ kind: "done", removed: result.data.removed });
       return;

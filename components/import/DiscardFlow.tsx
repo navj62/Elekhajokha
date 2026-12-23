@@ -12,6 +12,7 @@ import { showToast } from "@/components/ui/Toast";
 import { btnPrimary, btnSecondary } from "@/components/ui/DetailParts";
 import { cn } from "@/lib/utils";
 import { importApi, type ApiResult } from "@/lib/import/ui/api";
+import { browserStorage, clearStoredDrafts } from "@/lib/import/ui/draftStore";
 import { DISCARD_TEXTS, discardOutcome } from "@/lib/import/ui/discard";
 import type { MutationGate } from "@/lib/import/ui/mutationGate";
 import { ErrorNote } from "./parts";
@@ -49,6 +50,8 @@ export default function DiscardFlow({
     if (result === "busy") return;
     const outcome = discardOutcome(result);
     if (outcome.kind === "done") {
+      // The Item types step's stored choices go with the import's staged data (O1).
+      clearStoredDrafts(browserStorage(), importId);
       setError(null);
       onOpenChange(false);
       showToast(DISCARD_TEXTS.done);
