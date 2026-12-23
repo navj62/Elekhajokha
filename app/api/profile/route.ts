@@ -4,7 +4,6 @@ import { prisma } from "@/lib/prisma";
 import { uploadImage } from "@/lib/upload";
 import { Gender } from "@prisma/client";
 import { parsePledgeDefaults } from "@/lib/pledgeDefaults";
-import { requireSubscription, SUBSCRIPTION_SELECT } from "@/lib/requireSubscription";
 
 /* ------------------------------------------------------------------ */
 /*  GET /api/profile                                                    */
@@ -83,15 +82,12 @@ export async function PATCH(req: Request) {
 
     const user = await prisma.user.findUnique({
       where: { clerkUserId },
-      select: { id: true, ...SUBSCRIPTION_SELECT },
+      select: { id: true },
     });
 
     if (!user) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
-
-    const block = requireSubscription(user);
-    if (block) return block;
 
     /* ✅ Use FormData instead of JSON */
     const formData = await req.formData();
