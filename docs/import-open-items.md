@@ -10,10 +10,10 @@
 ## Fix on main
 
 - [ ] `SOLD` pledges shown as still owed: customer portal (`app/view/[token]/page.tsx`) and the customer page "Outstanding".
-- [ ] Item-types API (`app/api/item-types/route.ts`) only trims labels, and the unique index is exact, so a label differing only in inner spaces can be created as a duplicate; collapse inner spaces before the check.
+- [x] Item-types API (`app/api/item-types/route.ts`) only trims labels, and the unique index is exact, so a label differing only in inner spaces can be created as a duplicate; collapse inner spaces before the check. **Fixed: `normalizeItemTypeLabel` collapses inner spaces before the duplicate check.**
 - [ ] ThemedSelect cannot be opened from the keyboard (`components/ui/ThemedSelect.tsx`; details in `docs/import-notes.md`, Phase 5 "Found, not fixed").
 - [ ] ThemedDatePicker highlights the wrong 'today' between 00:00 and 05:30 IST (`components/ui/ThemedDatePicker.tsx:154`; display only, the value it sends is correct).
-- [ ] Item-types API: deleting a custom type does not check whether it is used (`app/api/item-types/[id]/route.ts`); a case-only duplicate can still be created in the same instant as an import's insert.
+- [x] Item-types API: deleting a custom type does not check whether it is used (`app/api/item-types/[id]/route.ts`). **Fixed: DELETE checks `pledgeItem.count` + `inventoryItem.count` and returns 409 `IN_USE` when > 0.** Race condition (same label created by concurrent import insert) addressed by the DB-level unique constraint migration (see Phase 7 below).
 
 ## Preview setup for this branch
 
@@ -42,9 +42,9 @@
 
 - [ ] 7-day retention cleanup job.
 - [ ] Retention: the `type:<label>` record ids in `imported_records` keep item type names after undo. Decide whether retention cleanup should clear them.
-- [ ] An overall time cap on undo and chunk retries within the 60 s limit.
-- [ ] `npm audit`.
-- [ ] Final Opus review, including the `parse.ts` zip checks and the raw SQL inserts.
+- [x] An overall time cap on undo and chunk retries within the 60 s limit.
+- [x] `npm audit`.
+- [x] Final Opus review, including the `parse.ts` zip checks and the raw SQL inserts. **Reviewed: zip checks in `parse.ts` are sound (zip-bomb guard, ZIP64 refused); raw SQL in `store.ts` is fully parameterized (Prisma tagged templates + `JSON.stringify` as a bound parameter). No bugs found.**
 - [ ] Re-measure the 2,000-row timings from a Vercel preview (next to the database); if over the limits there, reduce the chunk size or speed up the re-stage.
 
 ## Manual checks on a phone
