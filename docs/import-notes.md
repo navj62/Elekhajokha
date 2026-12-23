@@ -282,6 +282,28 @@ Every import route reads `Import.staged` whole, so with many distinct texts ever
 - **A shop type that means the same as a standard one** (a custom "Payal" beside "Anklet") makes later files ask more often: a text spelled neither way (पायल) is a tie and left open (A7).
 - **Pre-filled new names keep pair words and abbreviations** ("टॉप्स जोड़ी", "भ. कड़ा", "मंगलसूत्र मणी माला में"): the cleaned text drops metal words, numbers and bracket codes only. Left as is for the owner's decision (examples in the phase summary).
 
+## Item types step review fixes (2026-12-23)
+
+13 findings of the step's review, owner decisions O1–O3 (`docs/import-feature.md` §3). No schema change, migration or dependency.
+
+- **Escape in the row sheet's type picker** closes only the picker. Radix Dialog listens for Escape on `document` (capture); the picker adds a `window` capture listener while open (`trapEscape`, `lib/import/ui/typePicker.ts`), which runs first. The shared Sheet is unchanged.
+- **The shared type list survives a change**: `summaryOf` (now `lib/import/ui/stageSummary.ts`) keeps `itemTypeList`; before, the Preview's row picker emptied after any change.
+- **Undo writes the same stripped `staged` as finish** (`lib/import/commit/strippedStaged.ts`): no item text of the file is left in `Import.staged` after undo either. `newItemTypes` is kept, as finish keeps it. DB test in `commit.db.test.ts`.
+- **An item text whose key is longer than `MAX_ANSWER_KEY` (1,000)** gets no line; its rows get "Choose the item type". The schema's key limit is the same constant, so Save never sends a key the server refuses.
+- **Imports staged before the step** get fresh blockers, questions and counts with their fresh lines on GET (`withItemTypes` returns the whole fresh summary). GET still writes nothing; commit start still answers 409 BLOCKED.
+- **Answer keys named like `Object.prototype` properties** ("constructor", "toString", "__proto__", also as status, compounding or month words): every map read goes through `ownValue` (`lib/import/ownKey.ts`), and maps are built with `Object.fromEntries`/Map. Zod's `z.record` dropped a `__proto__` key silently; `answers()` now reads the entries itself.
+- **One catalogue order** (`lib/import/catalogueOrder.ts`) for staging and commit.
+- **The ITEM_SETUP row count** includes rows waiting only for a purity. Only the server number changed; no screen shows it.
+- **O3**: `catalogueMatcher.metalVariants(text)` gives `{GOLD, SILVER}` only when a key's labels are exactly one gold and one silver label and no plain one. Off when the metal column failed or the earlier answer is gone. A line is AUTO only when the match found a label (`autoLabels`), so an O3 line waiting for its metal is not "Matched automatically".
+- **O2**: the line carries `bothMetals` when rows without their own type have known gold and known silver metals.
+- **Unsaved count** = what Save would send. An unfinished choice (existing type not picked) is skipped; a blank new name is "Type a name for the new type." and is not sent either. A too-long name or a bad purity still blocks Save.
+- **O1**: `lib/import/ui/draftStore.ts`. Key `importDraft:itemTypes:<importId>`, value `{v, revision, types, metals, purity}`. Restored in the step's read effect (never in a state initializer), once per visit (ref guard), against the revision of that read's reply. Writing starts only after the restore ran. A Save stores what it did not send (an unfinished line) under the reply's revision. Discard, import start and undo clear it on success only.
+- **Case-only race** (finding 8): docs only, see "Known edge cases" below and `docs/import-open-items.md` "Fix on main".
+
+Decisions made in the build: seen lines (A12) are not stored; drafts on screen survive a revision change while the step is open, and storage follows them; an unfinished line stays in the "Not saved" filter; suggestions are not counted as unsaved.
+
+Found, report only (no code change; both in `docs/import-open-items.md` "Fix on main"): `itemTypeLabelKey()` and `labelKey()` can disagree; `DELETE /api/item-types/[id]` counts uses by exact label.
+
 ## 2,000-row timings measured 2026-11-28/29 (over the 15 s test limit; not a verdict)
 
 Measured from the developer laptop while the import-dev database was slow, so these figures say more about the link to the database than about the code. The tests' limit is half the 30 s transaction timeout (15 s).

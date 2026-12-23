@@ -182,6 +182,11 @@ Owner decisions D1–D6, A1–A12 (`docs/import-feature.md` §3). All UI.
 | Type to search · Standard types · Your types · New in this import · No type matches. · Showing 100 of `N`. Type to narrow the list. | Type picker |
 | Leave without saving? · You have `N` unsaved change(s) on the Item types step. They are lost if you leave now. · Stay on this step · Leave without saving | Leaving the step with unsaved choices (`ImportFlow.tsx`) |
 | That item type is not in the list any more. Choose again. | Server (`UNKNOWN_ITEM_TYPE`), also a local text |
+| Unsaved choices restored. | Coming back to the step with choices kept in this tab (O1) |
+| Your unsaved choices were cleared because the import changed. | Coming back after the import changed, e.g. in another tab (O1, "Needs your check" tone) |
+| This name has gold and silver rows. Your choice applies to both. You can change single rows in the preview. | Note: a type picked on a line with gold and silver rows (O2) |
+| The type follows the metal: `<Gold Chain>` for gold, `<Silver Chain>` for silver. | Note: only the metal is asked (O3) |
+| Not finished · Choose a type to finish this line. Until then it is not saved. | Chip and note: "Existing type" pressed, no type picked yet |
 
 ## 5. Preview (`components/import/PreviewStep.tsx`, `RowSheet.tsx`)
 
