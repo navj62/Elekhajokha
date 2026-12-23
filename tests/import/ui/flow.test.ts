@@ -18,6 +18,8 @@ import {
 import { MutationGate, UNSETTLED_WINDOW_MS } from "../../../lib/import/ui/mutationGate";
 import { clampPage, editableFields, fieldKeyOf, reresolve, rowFlags, rowTitle } from "../../../lib/import/ui/rowState";
 import { IMPORT_STATUS_LABELS, listAction } from "../../../lib/import/ui/statusLabels";
+import { summaryOf } from "../../../lib/import/ui/stageSummary";
+import type { StageResponse } from "../../../lib/import/ui/types";
 import { allowedSteps, canOpen, resolveStep } from "../../../lib/import/ui/steps";
 import type { ChunkReply, ImportStatus, StageSummary, StagedRow } from "../../../lib/import/ui/types";
 
@@ -305,5 +307,30 @@ describe("nav feature cache (per signed-in Clerk user)", () => {
     expect(await fetchImportEnabled(reply(200, { enabled: "yes" }) as unknown as typeof fetch)).toBe(false);
     expect(await fetchImportEnabled(reply(404, { code: "NOT_FOUND" }) as unknown as typeof fetch)).toBe(false);
     await expect(fetchImportEnabled(reply(500, {}) as unknown as typeof fetch)).rejects.toThrow();
+  });
+});
+
+describe("the summary kept after a change", () => {
+  it("keeps the shared item type list the reply carries, so the row sheet's picker is not emptied", () => {
+    const reply = {
+      status: "IN_REVIEW",
+      revision: 4,
+      layout: "ROW_PER_PLEDGE",
+      openQuestions: [],
+      notices: [],
+      counts: {} as StageResponse["counts"],
+      blockers: { blocked: false, errors: 0, checks: 0, openSteps: 0, unplacedItems: 0 },
+      newItemTypes: ["Kamarbandh"],
+      excludedRows: 0,
+      itemTypeList: [
+        { label: "Ring", source: "STANDARD" },
+        { label: "Kamarbandh", source: "NEW" },
+      ],
+    } satisfies StageResponse;
+    expect(summaryOf(reply).itemTypeList).toEqual(reply.itemTypeList);
+    expect(summaryOf(reply)).not.toHaveProperty("status");
+    const { itemTypeList: _list, ...withoutList } = reply;
+    void _list;
+    expect(summaryOf(withoutList)).not.toHaveProperty("itemTypeList");
   });
 });

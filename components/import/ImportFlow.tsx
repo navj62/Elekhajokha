@@ -21,7 +21,8 @@ import { messageFor } from "@/lib/import/ui/messages";
 import { MutationGate } from "@/lib/import/ui/mutationGate";
 import { IMPORT_STATUS_LABELS } from "@/lib/import/ui/statusLabels";
 import { PREVIEW_LOCKED_TEXT, STEP_LABELS, allowedSteps, canOpen, itemTypesOpen, plainQuestions, resolveStep, type Step } from "@/lib/import/ui/steps";
-import type { ImportRead, StageResponse, StageSummary } from "@/lib/import/ui/types";
+import { summaryOf } from "@/lib/import/ui/stageSummary";
+import type { ImportRead, StageResponse } from "@/lib/import/ui/types";
 import CommitPanel from "./CommitPanel";
 import DiscardFlow from "./DiscardFlow";
 import ItemTypesStep from "./ItemTypesStep";
@@ -54,16 +55,6 @@ const LEAVE_TEXTS = {
   stay: "Stay on this step",
   leave: "Leave without saving",
 } as const;
-
-const summaryOf = (reply: StageResponse): StageSummary => ({
-  layout: reply.layout,
-  openQuestions: reply.openQuestions,
-  notices: reply.notices,
-  counts: reply.counts,
-  blockers: reply.blockers,
-  newItemTypes: reply.newItemTypes,
-  excludedRows: reply.excludedRows,
-});
 
 export default function ImportFlow({ importId }: { importId: string }) {
   const router = useRouter();
