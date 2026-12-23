@@ -38,6 +38,9 @@ export const ITEM_TYPE_TEXTS = {
   nameTooLong: `Item type names can be at most ${MAX_TYPE_NAME} characters.`,
   purity: "Type each purity as a number, for example 91.6.",
   fixLines: "Fix the lines marked below before saving.",
+  /** Chip and note of a line whose choice is not finished: it is not saved (and not counted as unsaved). */
+  unfinishedChip: "Not finished",
+  unfinished: "Choose a type to finish this line. Until then it is not saved.",
   /** Owner decision O2: one type chosen for a line with gold and silver rows. */
   bothMetals: "This name has gold and silver rows. Your choice applies to both. You can change single rows in the preview.",
   /** Owner decision O3: the metal answer picks the type. */
@@ -169,6 +172,7 @@ export function lineNotes(line: ItemTypeLine, lines: readonly ItemTypeLine[], dr
   if (own === undefined && line.tie !== undefined && line.tie.length > 0) {
     notes.push(`More than one of your types fits this name: ${line.tie.join(", ")}. Choose one.`);
   }
+  if (own !== undefined && own.mode === "EXISTING" && isUnfinished(own) && isChanged(line, drafts)) notes.push(ITEM_TYPE_TEXTS.unfinished);
   if (own === undefined && line.metalVariants !== undefined) notes.push(ITEM_TYPE_TEXTS.metalDecides(line.metalVariants));
   // O2: one type the owner picked, for rows of both metals (an automatic match is not the owner's pick).
   const picked = own !== undefined ? !isUnfinished(own) : line.decided === "MAP" || line.decided === "CREATE";
@@ -214,50 +218,65 @@ export function matchesSearch(line: ItemTypeLine, drafts: Drafts, query: string)
 
 export type SaveResult = { patch: AnswersPatchBody; changes: number } | { problem: string; keys: string[] };
 
+type PurityPair = { itemType: string; metal: Metal };
+
 /**
- * The one answers patch a Save sends: every line the owner changed (on any
- * page), the suggestions of lines that were on screen (A12), the metals, and
- * the purity pairs typed. A type of this import picked from the list is sent
- * as a new type under that name (A6: no line ever points at another line).
+ * What a Save would send, before its checks: the line answers (the owner's finished changes, and the
+ * suggestions of seen lines), the metals of lines that need one, the purity typed for the pairs asked, and
+ * the lines whose change is finished but wrong. An unfinished choice is not sent and is not wrong.
  */
-export function buildItemTypesPatch(
-  lines: readonly ItemTypeLine[],
-  drafts: Drafts,
-  list: readonly ItemTypeEntry[],
-  seen: ReadonlySet<string>,
-  purityRows: readonly { itemType: string; metal: Metal }[],
-  stored: FileAnswers,
-): SaveResult {
+function collect(lines: readonly ItemTypeLine[], drafts: Drafts, list: readonly ItemTypeEntry[], seen: ReadonlySet<string>, purityRows: readonly PurityPair[]) {
   const shop = shopTypes(list);
   const newNames = newTypeNames(lines, drafts, list);
   // Maps, never key assignment: a key can be "constructor" or another Object.prototype name (lib/import/ownKey.ts).
   const itemTypes = new Map<string, { action: "MAP" | "CREATE"; label: string }>();
+  const suggestions = new Set<string>();
   const metalByType = new Map<string, Metal>();
   const wrong: string[] = [];
 
   for (const line of lines) {
     const own = ownValue(drafts.types, line.key);
     if (own !== undefined && isChanged(line, drafts)) {
-      if (choiceProblem(own) !== null) {
+      if (isUnfinished(own)) {
+        // Not sent: it stays a draft on its line ("Not finished").
+      } else if (choiceProblem(own) !== null) {
         wrong.push(line.key);
-        continue;
-      }
-      if (own.mode === "NEW") itemTypes.set(line.key, { action: "CREATE", label: typeName(own.name) });
-      else if (own.label !== null) {
+      } else if (own.mode === "NEW") {
+        itemTypes.set(line.key, { action: "CREATE", label: typeName(own.name) });
+      } else if (own.label !== null) {
         const isNew = newTypeOf(own, shop, newNames) !== null;
         itemTypes.set(line.key, { action: isNew ? "CREATE" : "MAP", label: typeName(own.label) });
       }
     } else if (own === undefined && line.needsType && line.suggestedType !== undefined && seen.has(line.key)) {
       itemTypes.set(line.key, { action: "MAP", label: line.suggestedType });
+      suggestions.add(line.key);
     }
     const metal = ownValue(drafts.metals, line.key);
     if (line.needsMetal && metal !== undefined) metalByType.set(line.key, metal);
   }
-  if (wrong.length > 0) return { problem: ITEM_TYPE_TEXTS.fixLines, keys: wrong };
-
   const typed = purityRows
     .map((pair) => ({ ...pair, purity: (ownValue(drafts.purity, purityKey(pair.itemType, pair.metal)) ?? "").trim() }))
     .filter((pair) => pair.purity !== "");
+  return { itemTypes, suggestions, metalByType, wrong, typed };
+}
+
+/**
+ * The one answers patch a Save sends: every line the owner changed (on any
+ * page), the suggestions of lines that were on screen (A12), the metals, and
+ * the purity pairs typed. A type of this import picked from the list is sent
+ * as a new type under that name (A6: no line ever points at another line).
+ * Unfinished choices are left out and stay drafts.
+ */
+export function buildItemTypesPatch(
+  lines: readonly ItemTypeLine[],
+  drafts: Drafts,
+  list: readonly ItemTypeEntry[],
+  seen: ReadonlySet<string>,
+  purityRows: readonly PurityPair[],
+  stored: FileAnswers,
+): SaveResult {
+  const { itemTypes, metalByType, wrong, typed } = collect(lines, drafts, list, seen, purityRows);
+  if (wrong.length > 0) return { problem: ITEM_TYPE_TEXTS.fixLines, keys: wrong };
   if (typed.some((pair) => !isDecimalText(pair.purity))) return { problem: ITEM_TYPE_TEXTS.purity, keys: [] };
 
   const patch: AnswersPatchBody = {};
@@ -272,8 +291,28 @@ export function buildItemTypesPatch(
   return { patch, changes: itemTypes.size + metalByType.size + typed.length };
 }
 
-/** Unsaved changes the owner made (for the leave warning and the "Not saved" filter); suggestions are not counted. */
-export function unsavedCount(lines: readonly ItemTypeLine[], drafts: Drafts): number {
-  const typed = Object.values(drafts.purity).filter((text) => text.trim() !== "").length;
-  return lines.filter((line) => isChanged(line, drafts)).length + Object.keys(drafts.metals).length + typed;
+/**
+ * The owner's unsaved changes, for the leave warning: only what a Save would send (finished, valid type
+ * choices, metals of lines that need one, valid purity of the pairs asked). Suggestions are not counted; an
+ * unfinished choice, a name that is too long or a purity that is not a number is not either.
+ */
+export function unsavedCount(lines: readonly ItemTypeLine[], drafts: Drafts, list: readonly ItemTypeEntry[], purityRows: readonly PurityPair[]): number {
+  const { itemTypes, suggestions, metalByType, typed } = collect(lines, drafts, list, new Set(), purityRows);
+  return itemTypes.size - suggestions.size + metalByType.size + typed.filter((pair) => isDecimalText(pair.purity)).length;
 }
+
+/**
+ * The drafts left after a Save went through: what it sent is now saved and leaves the drafts; what it did
+ * not send (an unfinished choice) stays, on screen and in this tab's storage.
+ */
+export function draftsAfterSave(drafts: Drafts, sent: AnswersPatchBody): Drafts {
+  const sentTypes = new Set(Object.keys(sent.itemTypes ?? {}));
+  const sentMetals = new Set(Object.keys(sent.metalByType ?? {}));
+  const sentPurity = new Set(sent.purity?.mode === "TABLE" ? sent.purity.rows.map((row) => purityKey(row.itemType, row.metal)) : []);
+  const keep = <T>(map: Readonly<Record<string, T>>, gone: ReadonlySet<string>) => Object.fromEntries(Object.entries(map).filter(([key]) => !gone.has(key)));
+  return { types: keep(drafts.types, sentTypes), metals: keep(drafts.metals, sentMetals), purity: keep(drafts.purity, sentPurity) };
+}
+
+/** No draft at all. */
+export const isEmptyDrafts = (drafts: Drafts): boolean =>
+  Object.keys(drafts.types).length === 0 && Object.keys(drafts.metals).length === 0 && Object.keys(drafts.purity).length === 0;

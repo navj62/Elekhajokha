@@ -25,10 +25,13 @@ import {
   LINES_PER_PAGE,
   type LineChoice,
   type LineFilter,
+  ITEM_TYPE_TEXTS,
   buildItemTypesPatch,
   choiceProblem,
+  draftsAfterSave,
   inFilter,
   isChanged,
+  isUnfinished,
   lineNotes,
   matchesSearch,
   newTypeNames,
@@ -45,6 +48,7 @@ import TypePicker from "./TypePicker";
 import { ErrorNote, FieldLabel, InfoNote, OptionButton, inputClass } from "./parts";
 
 const METAL_LABEL = { GOLD: "Gold", SILVER: "Silver" } as const;
+const NO_PAIRS: readonly { itemType: string; metal: "GOLD" | "SILVER" }[] = [];
 
 const FILTERS: { value: LineFilter; label: string }[] = [
   { value: "OPEN", label: "Needs a choice" },
@@ -99,14 +103,16 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
   }, [importId, read.revision, refresh]);
 
   const all = lines ?? [];
-  const unsaved = unsavedCount(all, drafts);
+  const purityRows = stage?.openQuestions.find((question) => question.kind === "ITEM_SETUP")?.purityRows ?? NO_PAIRS;
+  // Only what a Save would send counts: an unfinished choice never triggers the leave warning.
+  const unsaved = unsavedCount(all, drafts, list, purityRows);
 
   // The page asks before leaving with unsaved choices (step buttons, back link), and so does the browser.
   const { setUnsaved } = ctx;
   useEffect(() => {
-    setUnsaved(() => unsavedCount(lines ?? [], drafts));
+    setUnsaved(() => unsavedCount(lines ?? [], drafts, list, purityRows));
     return () => setUnsaved(null);
-  }, [setUnsaved, lines, drafts]);
+  }, [setUnsaved, lines, drafts, list, purityRows]);
   const hasUnsaved = unsaved > 0;
   useEffect(() => {
     if (!hasUnsaved) return;
@@ -129,8 +135,6 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
   };
 
   if (!stage) return null;
-  const itemSetup = stage.openQuestions.find((question) => question.kind === "ITEM_SETUP");
-  const purityRows = itemSetup?.purityRows ?? [];
   const purityQuestionOpen = stage.openQuestions.some((question) => question.kind === "PURITY");
   const newNames = newTypeNames(all, drafts, list);
   const options = typeOptions(list, newNames);
@@ -160,8 +164,9 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
       if (reply.code !== "CONFLICT") setError(messageFor(reply));
       return;
     }
-    // Everything the owner chose went in this one request: the saved lines are read again.
-    setDrafts(EMPTY_DRAFTS);
+    // What the owner chose went in this one request: the saved lines are read again. An unfinished choice was
+    // not sent and stays.
+    setDrafts((previous) => draftsAfterSave(previous, result.patch));
     setSeen(new Set(seenNow));
   }
 
@@ -341,7 +346,9 @@ function LineCard({
 }) {
   const { choice, suggested } = shownChoice(line, drafts);
   const own = ownValue(drafts.types, line.key);
-  const problem = own === undefined ? null : choiceProblem(own);
+  // An unfinished choice is not an error: it is not saved until finished (its line says so).
+  const unfinished = own !== undefined && isUnfinished(own) && isChanged(line, drafts);
+  const problem = own === undefined || unfinished ? null : choiceProblem(own);
   const notes = lineNotes(line, lines, drafts, list);
   const changed = isChanged(line, drafts) || ownValue(drafts.metals, line.key) !== undefined;
   const auto = line.decided === "AUTO" && own === undefined;
@@ -361,7 +368,7 @@ function LineCard({
           {line.needsType && own === undefined && !suggested && <Chip tone="check">Needs a choice</Chip>}
           {suggested && <Chip>Suggested</Chip>}
           {auto && <Chip>Matched automatically</Chip>}
-          {changed && <Chip>Not saved</Chip>}
+          {changed && <Chip tone={unfinished ? "check" : undefined}>{unfinished ? ITEM_TYPE_TEXTS.unfinishedChip : "Not saved"}</Chip>}
           <span className="text-[12px] text-muted-foreground-subtle">
             {plural(line.rowCount, "row", "rows")} · {examples}
           </span>
@@ -407,6 +414,7 @@ function LineCard({
             onChange={(event) => onChoice({ mode: "NEW", name: event.target.value })}
           />
           {problem && <p className="text-[13px] font-semibold text-risk-critical-foreground">{problem}</p>}
+          {unfinished && <p className="text-[13px] text-muted-foreground">{ITEM_TYPE_TEXTS.nameEmpty}</p>}
         </div>
       )}
 

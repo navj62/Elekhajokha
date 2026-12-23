@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { ownValue, withOwn } from "../../lib/import/ownKey";
 import { AnswersPatchSchema, mergeAnswers } from "../../lib/import/review/schemas";
+import type { AnswersPatchBody } from "../../lib/import/ui/bodies";
 import { readCompounding, readStatusWord } from "../../lib/import/stage/status";
 import { suggestType } from "../../lib/import/stage/itemType";
 import type { ItemTypeEntry, ItemTypeLine } from "../../lib/import/stage/types";
@@ -76,7 +77,7 @@ describe("the Item types step's drafts", () => {
       expect(isChanged(entry, EMPTY_DRAFTS)).toBe(false);
       expect(inFilter(entry, EMPTY_DRAFTS, "UNSAVED", list)).toBe(false);
     }
-    expect(unsavedCount(lines, EMPTY_DRAFTS)).toBe(0);
+    expect(unsavedCount(lines, EMPTY_DRAFTS, list, [])).toBe(0);
   });
 
   it("Save sends each such key as its own answer, which the server accepts", () => {
@@ -91,5 +92,14 @@ describe("the Item types step's drafts", () => {
     const sent = JSON.parse(JSON.stringify(built.patch)) as { itemTypes: object; metalByType: object };
     expect(Object.keys(sent.itemTypes)).toEqual(["constructor", "tostring", "proto", "valueOf"]);
     expect(Object.keys(AnswersPatchSchema.parse(sent).metalByType ?? {})).toEqual(["constructor", "tostring", "proto", "valueOf"]);
+  });
+});
+
+describe("the answers patch keeps its body type", () => {
+  it("a map of answers is typed, not unknown (typecheck)", () => {
+    // @ts-expect-error a metal answer map is not a number
+    const wrong: AnswersPatchBody["metalByType"] = 5;
+    const right: AnswersPatchBody["metalByType"] = { tostring: "GOLD", chain: null };
+    expect([wrong, right]).toHaveLength(2);
   });
 });

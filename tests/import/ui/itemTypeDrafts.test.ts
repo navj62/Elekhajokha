@@ -11,7 +11,10 @@ import {
   ITEM_TYPE_TEXTS,
   buildItemTypesPatch,
   choiceProblem,
+  draftsAfterSave,
   inFilter,
+  isEmptyDrafts,
+  isUnfinished,
   lineNotes,
   matchesSearch,
   newTypeNames,
@@ -152,9 +155,18 @@ describe("Save", () => {
     expect(save(lines, EMPTY_DRAFTS, [])).toEqual({ patch: {}, changes: 0 });
   });
 
-  it("a line with a bad name stops the Save and is named; nothing is sent", () => {
+  it("a line with a name that is too long stops the Save and is named; nothing is sent", () => {
     const lines = [line("a"), line("b")];
-    expect(save(lines, drafts({ a: { mode: "NEW", name: "" }, b: { mode: "NEW", name: "Fine" } }))).toEqual({ problem: ITEM_TYPE_TEXTS.fixLines, keys: ["a"] });
+    expect(save(lines, drafts({ a: { mode: "NEW", name: "x".repeat(51) }, b: { mode: "NEW", name: "Fine" } }))).toEqual({ problem: ITEM_TYPE_TEXTS.fixLines, keys: ["a"] });
+  });
+
+  it("an unfinished choice (no type picked, or a blank new name) is not sent and does not stop the Save (fix 7)", () => {
+    const lines = [line("a"), line("b"), line("c")];
+    const d = drafts({ a: { mode: "NEW", name: "  " }, b: { mode: "EXISTING", label: null }, c: { mode: "NEW", name: "Fine" } });
+    expect(save(lines, d)).toEqual({ patch: { itemTypes: { c: { action: "CREATE", label: "Fine" } } }, changes: 1 });
+    expect(isUnfinished({ mode: "NEW", name: "  " })).toBe(true);
+    expect(isUnfinished({ mode: "EXISTING", label: null })).toBe(true);
+    expect(isUnfinished({ mode: "EXISTING", label: "Chain" })).toBe(false);
   });
 
   it("metals for lines that need one, and purity pairs merged into the stored table", () => {
@@ -194,9 +206,42 @@ describe("Save", () => {
 
   it("unsaved changes count only the owner's own choices (for the leave warning)", () => {
     const lines = [line("a", { suggestedType: "Earrings" }), line("b", { decided: "MAP", labels: ["Chain"], needsType: false })];
-    expect(unsavedCount(lines, EMPTY_DRAFTS)).toBe(0);
-    expect(unsavedCount(lines, drafts({ b: { mode: "EXISTING", label: "chain" } }))).toBe(0);
-    expect(unsavedCount(lines, drafts({ a: { mode: "EXISTING", label: "Chain" } }, { purity: { x: "91.6", y: " " } }))).toBe(2);
+    const pairs = [{ itemType: "Ring", metal: "GOLD" as const }, { itemType: "Ring", metal: "SILVER" as const }];
+    expect(unsavedCount(lines, EMPTY_DRAFTS, LIST, pairs)).toBe(0);
+    expect(unsavedCount(lines, drafts({ b: { mode: "EXISTING", label: "chain" } }), LIST, pairs)).toBe(0);
+    expect(unsavedCount(lines, drafts({ a: { mode: "EXISTING", label: "Chain" } }, { purity: { "Ring\u0000GOLD": "91.6", "Ring\u0000SILVER": " " } }), LIST, pairs)).toBe(2);
+  });
+
+  it("only what Save would send counts (fix 7): unfinished, wrong and stray drafts count 0, so no leave warning", () => {
+    const lines = [line("a"), line("b"), line("c", { needsMetal: true }), line("d")];
+    const pairs = [{ itemType: "Ring", metal: "GOLD" as const }];
+    const unfinished = drafts({ a: { mode: "EXISTING", label: null }, b: { mode: "NEW", name: "" } });
+    expect(unsavedCount(lines, unfinished, LIST, pairs)).toBe(0);
+    // A metal for a line that needs none, purity for a pair not asked or not a number, a name too long: not sent.
+    const stray = drafts({ d: { mode: "NEW", name: "x".repeat(51) } }, { metals: { a: "GOLD" }, purity: { "Chain\u0000GOLD": "80", "Ring\u0000GOLD": "22K" } });
+    expect(unsavedCount(lines, stray, LIST, pairs)).toBe(0);
+    // Finished choices count exactly what the patch sends.
+    const finished = drafts({ a: { mode: "EXISTING", label: "Chain" }, b: { mode: "NEW", name: "" } }, { metals: { c: "SILVER" }, purity: { "Ring\u0000GOLD": "91.6" } });
+    const built = buildItemTypesPatch(lines, finished, LIST, new Set(), pairs, {});
+    expect("changes" in built && built.changes).toBe(3);
+    expect(unsavedCount(lines, finished, LIST, pairs)).toBe(3);
+  });
+
+  it("an unfinished line shows that it is not saved", () => {
+    const open = line("a");
+    expect(lineNotes(open, [open], drafts({ a: { mode: "EXISTING", label: null } }), LIST)).toContain("Choose a type to finish this line. Until then it is not saved.");
+    expect(ITEM_TYPE_TEXTS.unfinishedChip).toBe("Not finished");
+  });
+
+  it("after a Save, only what was sent leaves the drafts; an unfinished choice stays", () => {
+    const lines = [line("a"), line("b"), line("c", { needsMetal: true })];
+    const pairs = [{ itemType: "Ring", metal: "GOLD" as const }];
+    const before = drafts({ a: { mode: "EXISTING", label: "Chain" }, b: { mode: "EXISTING", label: null } }, { metals: { c: "GOLD" }, purity: { "Ring\u0000GOLD": "91.6" } });
+    const built = buildItemTypesPatch(lines, before, LIST, new Set(), pairs, {});
+    if (!("patch" in built)) throw new Error("no patch");
+    expect(draftsAfterSave(before, built.patch)).toEqual(drafts({ b: { mode: "EXISTING", label: null } }));
+    expect(isEmptyDrafts(draftsAfterSave(before, built.patch))).toBe(false);
+    expect(isEmptyDrafts(EMPTY_DRAFTS)).toBe(true);
   });
 });
 
