@@ -97,11 +97,22 @@ export function readStoredDrafts(storage: DraftStorage | null, importId: string,
   return { kind: "restored", drafts: { types, metals, purity } };
 }
 
+const entryOf = (revision: number, drafts: Drafts) => JSON.stringify({ v: VERSION, revision, types: drafts.types, metals: drafts.metals, purity: drafts.purity });
+
+/** Whether these choices, at this revision, are what the tab holds: false when storage is blocked, full or gone. */
+export function draftsAreStored(storage: DraftStorage | null, importId: string, revision: number, drafts: Drafts): boolean {
+  try {
+    return storage?.getItem(keyOf(importId)) === entryOf(revision, drafts);
+  } catch {
+    return false;
+  }
+}
+
 /** Stores the choices at a revision; no choices at all removes the entry. Failures are ignored. */
 export function writeStoredDrafts(storage: DraftStorage | null, importId: string, revision: number, drafts: Drafts): void {
   try {
     if (isEmptyDrafts(drafts)) storage?.removeItem(keyOf(importId));
-    else storage?.setItem(keyOf(importId), JSON.stringify({ v: VERSION, revision, types: drafts.types, metals: drafts.metals, purity: drafts.purity }));
+    else storage?.setItem(keyOf(importId), entryOf(revision, drafts));
   } catch {
     // Blocked or full: the step keeps working with its choices on screen only.
   }

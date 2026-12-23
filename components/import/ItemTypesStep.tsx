@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { importApi, type ApiFailure } from "@/lib/import/ui/api";
 import { ownValue } from "@/lib/import/ownKey";
 import { purityKey } from "@/lib/import/ui/answerOptions";
-import { DRAFT_TEXTS, browserStorage, restoreStoredDrafts, settleSave, writeStoredDrafts } from "@/lib/import/ui/draftStore";
+import { DRAFT_TEXTS, browserStorage, draftsAreStored, restoreStoredDrafts, settleSave, writeStoredDrafts } from "@/lib/import/ui/draftStore";
 import {
   type Drafts,
   EMPTY_DRAFTS,
@@ -132,9 +132,12 @@ export default function ItemTypesStep({ ctx }: { ctx: FlowContext }) {
   // The page asks before leaving with unsaved choices (step buttons, back link), and so does the browser.
   const { setUnsaved } = ctx;
   useEffect(() => {
-    setUnsaved(() => unsavedCount(lines ?? [], drafts, list, purityRows));
+    setUnsaved(() => ({
+      count: unsavedCount(lines ?? [], drafts, list, purityRows),
+      kept: linesRevision !== null && draftsAreStored(browserStorage(), importId, linesRevision, drafts),
+    }));
     return () => setUnsaved(null);
-  }, [setUnsaved, lines, drafts, list, purityRows]);
+  }, [setUnsaved, lines, drafts, list, purityRows, importId, linesRevision]);
   const hasUnsaved = unsaved > 0;
   useEffect(() => {
     if (!hasUnsaved) return;

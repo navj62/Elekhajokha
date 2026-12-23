@@ -9,11 +9,13 @@ import {
   DRAFT_TEXTS,
   type DraftStorage,
   clearStoredDrafts,
+  draftsAreStored,
   readStoredDrafts,
   restoreStoredDrafts,
   settleSave,
   writeStoredDrafts,
 } from "../../../lib/import/ui/draftStore";
+import { LEAVE_TEXTS } from "../../../lib/import/ui/leaveSheet";
 import { type Drafts, EMPTY_DRAFTS, buildItemTypesPatch } from "../../../lib/import/ui/itemTypeDrafts";
 import type { ItemTypeLine, StageResponse } from "../../../lib/import/ui/types";
 
@@ -172,5 +174,29 @@ describe("after a Save", () => {
     writeStoredDrafts(storage, ID, 7, finished);
     settleSave(storage, ID, finished, patch.patch, ok);
     expect(storage.items.has(KEY)).toBe(false);
+  });
+});
+
+describe("the leave sheet", () => {
+  const kept = "Your choices are not saved to the import yet. They are kept in this tab until you come back, unless the import changes.";
+  const lost = "You have 2 unsaved changes on the Item types step. They are lost if you leave now.";
+
+  it("says they are kept only when the tab holds exactly these choices at this revision", () => {
+    const storage = fakeStorage();
+    writeStoredDrafts(storage, ID, 5, drafts);
+    expect(draftsAreStored(storage, ID, 5, drafts)).toBe(true);
+    expect(draftsAreStored(storage, ID, 6, drafts)).toBe(false);
+    expect(draftsAreStored(storage, ID, 5, { ...drafts, metals: {} })).toBe(false);
+    expect(LEAVE_TEXTS.body({ count: 2, kept: true })).toBe(kept);
+  });
+
+  it("says they are lost when tab storage does not work", () => {
+    const full: DraftStorage = { ...fakeStorage(), setItem: throwing.setItem };
+    for (const storage of [throwing, full, null]) {
+      writeStoredDrafts(storage, ID, 5, drafts);
+      expect(draftsAreStored(storage, ID, 5, drafts)).toBe(false);
+    }
+    expect(LEAVE_TEXTS.body({ count: 2, kept: false })).toBe(lost);
+    expect(LEAVE_TEXTS.body({ count: 1, kept: false })).toContain("1 unsaved change on");
   });
 });

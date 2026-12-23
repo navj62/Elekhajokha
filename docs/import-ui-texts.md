@@ -180,7 +180,9 @@ Owner decisions D1–D6, A1–A12 (`docs/import-feature.md` §3). All UI.
 | Save item types · Save item types (`N` change(s)) | Bottom bar button |
 | Page `i` of `n` · Previous page · Next page | Paging |
 | Type to search · Standard types · Your types · New in this import · No type matches. · Showing 100 of `N`. Type to narrow the list. | Type picker |
-| Leave without saving? · You have `N` unsaved change(s) on the Item types step. They are lost if you leave now. · Stay on this step · Leave without saving | Leaving the step with unsaved choices (`ImportFlow.tsx`) |
+| Leave without saving? · Stay on this step · Leave without saving | Sheet title and buttons when leaving the step with unsaved choices (`lib/import/ui/leaveSheet.ts`) |
+| Your choices are not saved to the import yet. They are kept in this tab until you come back, unless the import changes. | Sheet text, choices kept in this tab (O1) |
+| You have `N` unsaved change(s) on the Item types step. They are lost if you leave now. | Sheet text, tab storage not working |
 | That item type is not in the list any more. Choose again. | Server (`UNKNOWN_ITEM_TYPE`), also a local text |
 | Unsaved choices restored. | Coming back to the step with choices kept in this tab (O1) |
 | Your unsaved choices were cleared because the import changed. | Coming back after the import changed, e.g. in another tab (O1, "Needs your check" tone) |

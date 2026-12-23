@@ -23,6 +23,7 @@ import { IMPORT_STATUS_LABELS } from "@/lib/import/ui/statusLabels";
 import { PREVIEW_LOCKED_TEXT, STEP_LABELS, allowedSteps, canOpen, itemTypesOpen, plainQuestions, resolveStep, type Step } from "@/lib/import/ui/steps";
 import { summaryOf } from "@/lib/import/ui/stageSummary";
 import type { ImportRead, StageResponse } from "@/lib/import/ui/types";
+import { LEAVE_TEXTS, type Unsaved } from "@/lib/import/ui/leaveSheet";
 import CommitPanel from "./CommitPanel";
 import DiscardFlow from "./DiscardFlow";
 import ItemTypesStep from "./ItemTypesStep";
@@ -44,17 +45,9 @@ export type FlowContext = {
   reload: () => void;
   /** Opens another step; asks first when the Item types step has unsaved choices. */
   goTo: (step: Step) => void;
-  /** The Item types step tells the page how many unsaved choices it holds (null when it is not shown). */
-  setUnsaved: (count: (() => number) | null) => void;
+  /** The Item types step tells the page about the unsaved choices it holds (null when it is not shown). */
+  setUnsaved: (unsaved: (() => Unsaved) | null) => void;
 };
-
-const LEAVE_TEXTS = {
-  title: "Leave without saving?",
-  body: (count: number) =>
-    `You have ${count.toLocaleString("en-IN")} unsaved ${count === 1 ? "change" : "changes"} on the Item types step. They are lost if you leave now.`,
-  stay: "Stay on this step",
-  leave: "Leave without saving",
-} as const;
 
 export default function ImportFlow({ importId }: { importId: string }) {
   const router = useRouter();
@@ -72,10 +65,10 @@ export default function ImportFlow({ importId }: { importId: string }) {
   // The owner was in the Preview when a change opened something on the Item types step: stay there (A11).
   const [stayInPreview, setStayInPreview] = useState(false);
   const stepRef = useRef<Step | null>(null);
-  const unsavedRef = useRef<(() => number) | null>(null);
-  const [leaving, setLeaving] = useState<{ count: number; go: () => void } | null>(null);
-  const setUnsaved = useCallback((count: (() => number) | null) => {
-    unsavedRef.current = count;
+  const unsavedRef = useRef<(() => Unsaved) | null>(null);
+  const [leaving, setLeaving] = useState<(Unsaved & { go: () => void }) | null>(null);
+  const setUnsaved = useCallback((unsaved: (() => Unsaved) | null) => {
+    unsavedRef.current = unsaved;
   }, []);
 
   useEffect(() => {
@@ -127,8 +120,8 @@ export default function ImportFlow({ importId }: { importId: string }) {
 
   /** Runs `go` now, or after the owner agrees to drop the Item types step's unsaved choices. */
   const guarded = useCallback((go: () => void) => {
-    const count = unsavedRef.current?.() ?? 0;
-    if (count > 0) setLeaving({ count, go });
+    const unsaved = unsavedRef.current?.();
+    if (unsaved && unsaved.count > 0) setLeaving({ ...unsaved, go });
     else go();
   }, []);
 
@@ -203,7 +196,7 @@ export default function ImportFlow({ importId }: { importId: string }) {
         backHref="/import"
         backLabel="Back to imports"
         onBack={(event) => {
-          if ((unsavedRef.current?.() ?? 0) === 0) return;
+          if ((unsavedRef.current?.().count ?? 0) === 0) return;
           event.preventDefault();
           guarded(() => router.push("/import"));
         }}
@@ -307,7 +300,7 @@ export default function ImportFlow({ importId }: { importId: string }) {
           </div>
         }
       >
-        <p className="text-[14px] text-foreground">{LEAVE_TEXTS.body(leaving?.count ?? 0)}</p>
+        <p className="text-[14px] text-foreground">{leaving && LEAVE_TEXTS.body(leaving)}</p>
       </Sheet>
     </PageShell>
   );
