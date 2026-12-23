@@ -39,6 +39,13 @@ export const CUSTOMERS_PER_CHUNK = 500;
 /** A chunk or an undo: well inside the routes' maxDuration of 60 s. */
 export const COMMIT_TX = { timeout: 30_000, maxWait: 5_000 } as const;
 
+/**
+ * How long from the start of a retry loop to allow another attempt. A retry
+ * only starts if the wall clock has not yet passed this deadline from `now`.
+ * Computed as: route maxDuration (60 s) − one full attempt (timeout + maxWait) − 1 s overhead.
+ */
+const RETRY_BUDGET_MS = 60_000 - COMMIT_TX.timeout - COMMIT_TX.maxWait - 1_000;
+
 export type CommitFailureCode = "LINKED_CUSTOMER_GONE" | "ITEM_TYPE_GONE" | "ROW_INVALID" | "TIMEOUT" | "BUSY" | "UNEXPECTED";
 
 /**
@@ -573,7 +580,7 @@ export async function commitChunk(
   size: { pledges: number; customers: number } = { pledges: PLEDGES_PER_CHUNK, customers: CUSTOMERS_PER_CHUNK },
   now = new Date(),
 ): Promise<ChunkResult> {
-  return retryOnDeadlock(() => commitChunkOnce(userId, importId, size, now));
+  return retryOnDeadlock(() => commitChunkOnce(userId, importId, size, now), Date.now() + RETRY_BUDGET_MS);
 }
 
 async function commitChunkOnce(userId: string, importId: string, size: { pledges: number; customers: number }, now: Date): Promise<ChunkResult> {
@@ -711,7 +718,7 @@ export async function undoImport(
   trace?: (step: string, ms: number, tx: Tx) => void | Promise<void>,
 ): Promise<UndoResult> {
   try {
-    return await retryOnDeadlock(() => undoOnce(userId, importId, now, trace));
+    return await retryOnDeadlock(() => undoOnce(userId, importId, now, trace), Date.now() + RETRY_BUDGET_MS);
   } catch (err) {
     if (!isDeadlock(err)) throw err;
     throw new ImportHttpError(503, "UNDO_BUSY", "Other changes were being saved at the same time. Nothing was removed. Try the undo again.");

@@ -32,7 +32,7 @@ vi.mock("@/lib/prisma", () => ({
 
 const store = await import("../../lib/import/commit/store");
 const service = await import("../../lib/import/commit/service");
-const { DEADLOCK_RETRIES, backoffMs, isDeadlock } = await import("../../lib/import/commit/deadlock");
+const { DEADLOCK_RETRIES, backoffMs, isDeadlock, retryOnDeadlock } = await import("../../lib/import/commit/deadlock");
 
 /** A 40P01 as it arrives from Prisma 7 with the Neon adapter: from a model call, and from a raw query. */
 const cause = { originalCode: "40P01", originalMessage: "deadlock detected", kind: "postgres", code: "40P01", severity: "ERROR" };
@@ -71,6 +71,24 @@ describe("recognising a deadlock", () => {
       expect(backoffMs(attempt, () => 0.999)).toBeLessThanOrEqual(1_000);
       expect(backoffMs(attempt, () => 0)).toBeLessThan(backoffMs(attempt, () => 0.999));
     }
+  });
+});
+
+describe("deadline", () => {
+  it("does not retry when the deadline has already passed", async () => {
+    let calls = 0;
+    const err = fromRaw();
+    await expect(retryOnDeadlock(() => { calls += 1; throw err; }, Date.now() - 1)).rejects.toBe(err);
+    expect(calls).toBe(1);
+  });
+
+  it("retries normally when the deadline is in the future", async () => {
+    let calls = 0;
+    const result = { ok: true } as const;
+    await expect(
+      retryOnDeadlock(async () => { calls += 1; if (calls < 2) throw fromRaw(); return result; }, Date.now() + 60_000),
+    ).resolves.toBe(result);
+    expect(calls).toBe(2);
   });
 });
 

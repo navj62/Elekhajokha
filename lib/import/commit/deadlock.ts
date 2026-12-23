@@ -32,13 +32,18 @@ export function backoffMs(attempt: number, random: () => number = Math.random): 
   return Math.round(50 + random() * 150 * attempt);
 }
 
-/** Runs `run`, again up to DEADLOCK_RETRIES times while it fails with a deadlock. Any other error is thrown at once. */
-export async function retryOnDeadlock<T>(run: () => Promise<T>): Promise<T> {
+/**
+ * Runs `run`, again up to DEADLOCK_RETRIES times while it fails with a deadlock. Any other error is
+ * thrown at once. If `deadline` (absolute ms timestamp) is provided, a retry is skipped when
+ * `Date.now()` is past it — so the total wall-clock time stays within the route's `maxDuration`.
+ */
+export async function retryOnDeadlock<T>(run: () => Promise<T>, deadline?: number): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await run();
     } catch (err) {
       if (attempt > DEADLOCK_RETRIES || !isDeadlock(err)) throw err;
+      if (deadline !== undefined && Date.now() > deadline) throw err;
       await new Promise((resolve) => setTimeout(resolve, backoffMs(attempt)));
     }
   }
