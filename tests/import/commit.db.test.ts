@@ -647,10 +647,17 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
 
   it("undo of a FAILED import leaves no item text of the file in Import.staged, like finish", async () => {
     const owner = await shop("undo_strip");
-    const id = await review([row({ Item: "Payal (N)" }), row({ No: "A-102", Name: "Lata Kushwaha", Item: "Zanjeer Payal" })]);
-    await h.api.answers(id, { itemTypes: { "zanjeer anklet": { action: "MAP", label: "Anklet" } } });
+    const id = await review([
+      row({ Item: "Payal (N)" }),
+      row({ No: "A-102", Name: "Lata Kushwaha", Item: "Zanjeer Payal" }),
+      row({ No: "A-103", Name: "Meena Sahu", Item: "Kamarbandh" }),
+    ]);
+    await h.api.answers(id, {
+      itemTypes: { "zanjeer anklet": { action: "MAP", label: "Anklet" }, kamarbandh: { action: "CREATE", label: "Kamarbandh" } },
+    });
     const before = JSON.stringify((await prisma.import.findUnique({ where: { id } }))?.staged);
     expect(before).toContain("Zanjeer Payal");
+    expect(before).toMatch(/"newItemTypes": ?\["Kamarbandh"\]/);
     expect((await h.api.commit(id)).status).toBe(200);
     await service.runChunk(owner.id, id, { pledges: 1, customers: 1 });
     await prisma.import.update({ where: { id }, data: { status: "FAILED" } });
@@ -660,9 +667,10 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(after).toMatchObject({ status: "UNDONE" });
     const text = JSON.stringify(after?.staged);
     expect(text).not.toContain("Payal");
-    expect(after?.staged).toMatchObject({ stage: { openQuestions: [], notices: [], itemTypeLines: [], itemTypeList: [] } });
+    expect(text).not.toContain("Kamarbandh");
+    expect(after?.staged).toMatchObject({ stage: { openQuestions: [], notices: [], itemTypeLines: [], itemTypeList: [], newItemTypes: [] } });
     // The numbers stay for the list, as after a commit.
-    expect(after?.staged).toMatchObject({ stage: { counts: { pledges: 2 } } });
+    expect(after?.staged).toMatchObject({ stage: { counts: { pledges: 3 } } });
   }, 120_000);
 
   it("undo keeps a created item type that an inventory item uses, and removes the one nothing uses", async () => {
@@ -693,6 +701,8 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(undone).toEqual({ status: 200, body: { status: "UNDONE", removed: { pledges: 2, customers: 2, itemTypes: 1, itemTypesKept: 1 } } });
     expect((await prisma.pledgeItemType.findMany({ where: { userId: owner.id } })).map((type) => type.label)).toEqual(["Kamarbandh"]);
     expect(await prisma.inventoryItem.count({ where: { ownerId: owner.id } })).toBe(1);
+    // A committed import's stored list of new types is emptied by undo too.
+    expect((await prisma.import.findUnique({ where: { id } }))?.staged).toMatchObject({ stage: { newItemTypes: [] } });
   }, 120_000);
 
   it("undo keeps a created item type that an item writes in another case or spacing", async () => {

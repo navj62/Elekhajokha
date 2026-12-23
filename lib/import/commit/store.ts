@@ -24,16 +24,13 @@ import { indexCatalogue, labelKey } from "../stage/itemType";
 import { CommitDataError, type CustomerWrite, type PledgeWrite, buildCustomer, buildPledge } from "./build";
 import { isDeadlock, retryOnDeadlock } from "./deadlock";
 import { CUSTOMER_FINGERPRINT, PLEDGE_FINGERPRINT, PLEDGE_MATCHES_AUDIT } from "./fingerprintSql";
-import { strippedStaged } from "./strippedStaged";
+import { strippedStaged, undoneStaged } from "./strippedStaged";
 
 type Tx = Prisma.TransactionClient;
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 
-/** Import.staged as finish and undo leave it. */
-const storedStripped = (staged: StoredStaged | null) => {
-  const kept = strippedStaged(staged);
-  return kept === null ? Prisma.DbNull : json(kept);
-};
+/** Import.staged as finish (strippedStaged) and undo (undoneStaged) leave it. */
+const storedStaged = (kept: StoredStaged | null) => (kept === null ? Prisma.DbNull : json(kept));
 
 /**
  * Pledges written by one chunk request. Measured on import-dev
@@ -550,7 +547,7 @@ async function finish(tx: Tx, userId: string, importId: string, staged: StoredSt
       counts: json(counts),
       fileAnswers: Prisma.DbNull,
       // The numbers of the last staging run stay for the list; no file text does (strippedStaged).
-      staged: storedStripped(staged),
+      staged: storedStaged(strippedStaged(staged)),
     },
   });
   return counts;
@@ -914,7 +911,7 @@ async function undoOnce(
     const removedTypes = await tx.pledgeItemType.deleteMany({ where: { id: { in: free }, userId, isDefault: false } });
 
     // A FAILED import still holds its staged data, and its Import.staged still holds the file's item texts:
-    // both go, as in finish.
+    // both go, as in finish. The new item types' names go too: those types were just removed or kept in use.
     await timed("finish", async () => {
       await deleteStagedData(tx, importId);
       const found = await tx.import.findFirst({ where: { id: importId, userId }, select: { staged: true } });
@@ -925,7 +922,7 @@ async function undoOnce(
           undoneAt: now,
           lastActivityAt: now,
           fileAnswers: Prisma.DbNull,
-          staged: storedStripped((found?.staged as StoredStaged | null | undefined) ?? null),
+          staged: storedStaged(undoneStaged((found?.staged as StoredStaged | null | undefined) ?? null)),
         },
       });
     });

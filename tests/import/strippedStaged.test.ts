@@ -1,10 +1,10 @@
 // What Import.staged keeps after finish and after undo (lib/import/commit/strippedStaged.ts).
-// Both write this, so no file text of the import is left after either.
+// Undo also empties newItemTypes. No file text of the import is left after either.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { strippedStaged } from "../../lib/import/commit/strippedStaged";
+import { strippedStaged, undoneStaged } from "../../lib/import/commit/strippedStaged";
 import type { StoredStaged } from "../../lib/import/review/restage";
 
 const staged = {
@@ -15,7 +15,7 @@ const staged = {
     notices: [{ kind: "SEVERAL_ITEMS", message: "…", rowNumbers: [3] }],
     counts: { pledges: 2 },
     blockers: { blocked: true, errors: 0, checks: 0, openSteps: 1, unplacedItems: 0 },
-    newItemTypes: [],
+    newItemTypes: ["Kamarbandh"],
     excludedRows: 0,
     itemTypeLines: [{ key: "zanjeer anklet", text: "Zanjeer Payal" }],
     itemTypeList: [{ label: "Anklet", source: "STANDARD" }],
@@ -32,11 +32,18 @@ describe("strippedStaged", () => {
     expect(strippedStaged({ ...staged, stage: null })).toEqual({ source: staged.source, stage: null });
   });
 
-  it("finish and undo both write it", () => {
+  it("undo's version also empties the new item types; finish's keeps them", () => {
+    expect(undoneStaged(staged)?.stage).toMatchObject({ newItemTypes: [], itemTypeLines: [], counts: { pledges: 2 } });
+    expect(strippedStaged(staged)?.stage?.newItemTypes).toEqual(["Kamarbandh"]);
+    expect(undoneStaged(null)).toBeNull();
+    expect(undoneStaged({ ...staged, stage: null })).toEqual({ source: staged.source, stage: null });
+  });
+
+  it("finish writes the one, undo the other", () => {
     const store = readFileSync(path.resolve(__dirname, "../../lib/import/commit/store.ts"), "utf8");
     const finish = store.slice(store.indexOf("async function finish("), store.indexOf("async function committedReply("));
     const undo = store.slice(store.indexOf("async function undoOnce("));
-    expect(finish).toContain("staged: storedStripped(");
-    expect(undo).toContain("staged: storedStripped(");
+    expect(finish).toContain("staged: storedStaged(strippedStaged(");
+    expect(undo).toContain("staged: storedStaged(undoneStaged(");
   });
 });
