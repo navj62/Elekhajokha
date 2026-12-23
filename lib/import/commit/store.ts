@@ -23,9 +23,16 @@ import { indexCatalogue, labelKey } from "../stage/itemType";
 import { CommitDataError, type CustomerWrite, type PledgeWrite, buildCustomer, buildPledge } from "./build";
 import { isDeadlock, retryOnDeadlock } from "./deadlock";
 import { CUSTOMER_FINGERPRINT, PLEDGE_FINGERPRINT, PLEDGE_MATCHES_AUDIT } from "./fingerprintSql";
+import { strippedStaged } from "./strippedStaged";
 
 type Tx = Prisma.TransactionClient;
 const json = (value: unknown) => value as Prisma.InputJsonValue;
+
+/** Import.staged as finish and undo leave it. */
+const storedStripped = (staged: StoredStaged | null) => {
+  const kept = strippedStaged(staged);
+  return kept === null ? Prisma.DbNull : json(kept);
+};
 
 /**
  * Pledges written by one chunk request. Measured on import-dev
@@ -541,15 +548,8 @@ async function finish(tx: Tx, userId: string, importId: string, staged: StoredSt
       error: null,
       counts: json(counts),
       fileAnswers: Prisma.DbNull,
-      // The numbers of the last staging run stay for the list; questions, notices and the Item types
-      // step's lines and list (which name rows and the file's item texts) do not.
-      staged:
-        staged === null
-          ? Prisma.DbNull
-          : json({
-              source: staged.source,
-              stage: staged.stage === null ? null : { ...staged.stage, openQuestions: [], notices: [], itemTypeLines: [], itemTypeList: [] },
-            }),
+      // The numbers of the last staging run stay for the list; no file text does (strippedStaged).
+      staged: storedStripped(staged),
     },
   });
   return counts;
@@ -912,12 +912,20 @@ async function undoOnce(
     const free = types.filter((type) => !inUse.has(labelKey(type.label))).map((type) => type.id);
     const removedTypes = await tx.pledgeItemType.deleteMany({ where: { id: { in: free }, userId, isDefault: false } });
 
-    // A FAILED import still holds its staged data.
+    // A FAILED import still holds its staged data, and its Import.staged still holds the file's item texts:
+    // both go, as in finish.
     await timed("finish", async () => {
       await deleteStagedData(tx, importId);
+      const found = await tx.import.findFirst({ where: { id: importId, userId }, select: { staged: true } });
       await tx.import.updateMany({
         where: { id: importId, userId },
-        data: { status: "UNDONE", undoneAt: now, lastActivityAt: now, fileAnswers: Prisma.DbNull },
+        data: {
+          status: "UNDONE",
+          undoneAt: now,
+          lastActivityAt: now,
+          fileAnswers: Prisma.DbNull,
+          staged: storedStripped((found?.staged as StoredStaged | null | undefined) ?? null),
+        },
       });
     });
     return { pledges: removedPledges, customers: removedCustomers, itemTypes: removedTypes.count, itemTypesKept: types.length - free.length };

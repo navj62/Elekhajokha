@@ -645,6 +645,26 @@ describe.skipIf(!RUN)("import commit against import-dev", () => {
     expect(await h.api.undo(id)).toMatchObject({ status: 409, body: { code: "NOT_UNDOABLE" } });
   }, 180_000);
 
+  it("undo of a FAILED import leaves no item text of the file in Import.staged, like finish", async () => {
+    const owner = await shop("undo_strip");
+    const id = await review([row({ Item: "Payal (N)" }), row({ No: "A-102", Name: "Lata Kushwaha", Item: "Zanjeer Payal" })]);
+    await h.api.answers(id, { itemTypes: { "zanjeer anklet": { action: "MAP", label: "Anklet" } } });
+    const before = JSON.stringify((await prisma.import.findUnique({ where: { id } }))?.staged);
+    expect(before).toContain("Zanjeer Payal");
+    expect((await h.api.commit(id)).status).toBe(200);
+    await service.runChunk(owner.id, id, { pledges: 1, customers: 1 });
+    await prisma.import.update({ where: { id }, data: { status: "FAILED" } });
+
+    expect((await h.api.undo(id)).status).toBe(200);
+    const after = await prisma.import.findUnique({ where: { id } });
+    expect(after).toMatchObject({ status: "UNDONE" });
+    const text = JSON.stringify(after?.staged);
+    expect(text).not.toContain("Payal");
+    expect(after?.staged).toMatchObject({ stage: { openQuestions: [], notices: [], itemTypeLines: [], itemTypeList: [] } });
+    // The numbers stay for the list, as after a commit.
+    expect(after?.staged).toMatchObject({ stage: { counts: { pledges: 2 } } });
+  }, 120_000);
+
   it("undo keeps a created item type that an inventory item uses, and removes the one nothing uses", async () => {
     const owner = await shop("undo_inventory");
     const id = await review([row({ Item: "Kamarbandh" }), row({ No: "A-102", Name: "Lata Kushwaha", Item: "Nath" })]);
