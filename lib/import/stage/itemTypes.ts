@@ -53,6 +53,8 @@ type LineState = {
   suggestedType?: string;
   /** O3: the line's rows wait only for their metal, which picks one of these two types. */
   metalVariants?: { GOLD: string; SILVER: string };
+  /** Known metals of the line's rows that follow the line (not their own type). */
+  metals: Set<"GOLD" | "SILVER">;
   needsType: boolean;
   needsMetal: boolean;
 };
@@ -75,6 +77,7 @@ export function settleItemTypes(run: Run): SettledItemTypes {
         answerGone: false,
         autoLabels: [],
         tie: new Set(),
+        metals: new Set(),
         needsType: false,
         needsMetal: false,
       };
@@ -181,6 +184,7 @@ export function settleItemTypes(run: Run): SettledItemTypes {
       item.pending.add("itemType");
       if (state) state.needsType = true;
     }
+    if (state && request.ownChoice === null && metal !== null) state.metals.add(metal);
     const needsMetal = state !== undefined && metal === null && !request.metalFailed;
     if (state && needsMetal) state.needsMetal = true;
 
@@ -264,5 +268,6 @@ function toLine(state: LineState, sharing: ReadonlyMap<string, number>, duplicat
   if (state.needsType && state.suggestedType !== undefined) line.suggestedType = state.suggestedType;
   if (state.needsType && state.tie.size > 0) line.tie = [...state.tie];
   if (state.needsMetal && state.metalVariants !== undefined) line.metalVariants = state.metalVariants;
+  if (state.metals.size === 2) line.bothMetals = true;
   return line;
 }

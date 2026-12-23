@@ -142,6 +142,8 @@ export type ItemTypeLine = {
    * it. The owner can still choose a type by hand.
    */
   metalVariants?: { GOLD: string; SILVER: string };
+  /** Owner decision O2: the line has gold rows and silver rows (not counting rows with their own type). */
+  bothMetals?: true;
   /** Rows of the line whose type was chosen on the row itself (owner decision A1: they keep it). */
   ownChoices: number;
 };

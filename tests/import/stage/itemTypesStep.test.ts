@@ -437,3 +437,18 @@ describe("O3: only the gold and the silver type of one name fit, the metal unkno
     expect(lineOf(failed, "chain")).toMatchObject({ needsType: true, needsMetal: false });
   });
 });
+
+describe("O2: a line with gold and silver rows", () => {
+  it("is marked, counting only rows that follow the line", () => {
+    const t = table(FULL_HEADERS, [
+      fullRow({ No: "1", Item: "Kamarbandh", Metal: "Gold" }),
+      fullRow({ No: "2", Item: "Kamarbandh", Metal: "Silver" }),
+      fullRow({ No: "3", Item: "Hasli", Metal: "Gold" }),
+      fullRow({ No: "4", Item: "Hasli", Metal: "Silver" }),
+    ]);
+    const r = run(t, {}, ownType({ 5: "Chain" }));
+    expect(lineOf(r, "kamarbandh")?.bothMetals).toBe(true);
+    expect(lineOf(r, "hasli")?.bothMetals).toBeUndefined();
+    expect(run(items("Kamarbandh", "Kamarbandh")).itemTypeLines[0]?.bothMetals).toBeUndefined();
+  });
+});

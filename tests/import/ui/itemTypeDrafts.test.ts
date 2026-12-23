@@ -243,3 +243,25 @@ describe("O3: the line's note when the metal picks the type", () => {
     expect(built).toEqual({ patch: { metalByType: { chain: "SILVER" } }, changes: 1 });
   });
 });
+
+describe("O2: one type picked for a line with gold and silver rows", () => {
+  const note = "This name has gold and silver rows. Your choice applies to both. You can change single rows in the preview.";
+  const both = line("kamarbandh", { bothMetals: true });
+
+  it("shows the note once the owner picks a type, saved or not", () => {
+    expect(ITEM_TYPE_TEXTS.bothMetals).toBe(note);
+    expect(lineNotes(both, [both], EMPTY_DRAFTS, LIST)).not.toContain(note);
+    expect(lineNotes(both, [both], drafts({ kamarbandh: { mode: "EXISTING", label: "Chain" } }), LIST)).toContain(note);
+    expect(lineNotes(both, [both], drafts({ kamarbandh: { mode: "NEW", name: "Kamarbandh" } }), LIST)).toContain(note);
+    const saved = line("kamarbandh", { bothMetals: true, decided: "MAP", labels: ["Chain"], needsType: false });
+    expect(lineNotes(saved, [saved], EMPTY_DRAFTS, LIST)).toContain(note);
+  });
+
+  it("not for an unfinished choice, an automatic match, or a line of one metal", () => {
+    expect(lineNotes(both, [both], drafts({ kamarbandh: { mode: "EXISTING", label: null } }), LIST)).not.toContain(note);
+    const auto = line("chain", { bothMetals: true, decided: "AUTO", labels: ["Chain"], needsType: false });
+    expect(lineNotes(auto, [auto], EMPTY_DRAFTS, LIST)).not.toContain(note);
+    const one = line("kamarbandh");
+    expect(lineNotes(one, [one], drafts({ kamarbandh: { mode: "EXISTING", label: "Chain" } }), LIST)).not.toContain(note);
+  });
+});

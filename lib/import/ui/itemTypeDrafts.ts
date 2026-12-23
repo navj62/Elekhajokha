@@ -38,6 +38,8 @@ export const ITEM_TYPE_TEXTS = {
   nameTooLong: `Item type names can be at most ${MAX_TYPE_NAME} characters.`,
   purity: "Type each purity as a number, for example 91.6.",
   fixLines: "Fix the lines marked below before saving.",
+  /** Owner decision O2: one type chosen for a line with gold and silver rows. */
+  bothMetals: "This name has gold and silver rows. Your choice applies to both. You can change single rows in the preview.",
   /** Owner decision O3: the metal answer picks the type. */
   metalDecides: (variants: { GOLD: string; SILVER: string }) => `The type follows the metal: ${variants.GOLD} for gold, ${variants.SILVER} for silver.`,
 } as const;
@@ -78,6 +80,11 @@ export const isChanged = (line: ItemTypeLine, drafts: Drafts): boolean => {
   const own = ownValue(drafts.types, line.key);
   return own !== undefined && !sameChoice(own, savedChoice(line));
 };
+
+/** A choice not finished yet: "Existing type" with no type picked, or "New type" with a blank name. */
+export function isUnfinished(choice: LineChoice): boolean {
+  return choice.mode === "EXISTING" ? choice.label === null || typeName(choice.label) === "" : typeName(choice.name) === "";
+}
 
 /** The problem with a choice, or null. Only a new type's name can have one. */
 export function choiceProblem(choice: LineChoice | null): string | null {
@@ -163,6 +170,9 @@ export function lineNotes(line: ItemTypeLine, lines: readonly ItemTypeLine[], dr
     notes.push(`More than one of your types fits this name: ${line.tie.join(", ")}. Choose one.`);
   }
   if (own === undefined && line.metalVariants !== undefined) notes.push(ITEM_TYPE_TEXTS.metalDecides(line.metalVariants));
+  // O2: one type the owner picked, for rows of both metals (an automatic match is not the owner's pick).
+  const picked = own !== undefined ? !isUnfinished(own) : line.decided === "MAP" || line.decided === "CREATE";
+  if (line.bothMetals && picked) notes.push(ITEM_TYPE_TEXTS.bothMetals);
   if (line.ownChoices > 0) {
     notes.push(
       line.ownChoices >= line.rowCount
