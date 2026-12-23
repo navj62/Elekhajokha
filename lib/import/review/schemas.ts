@@ -43,12 +43,14 @@ export const typeNameSchema = z
  * rebuilt with Object.fromEntries, so a subject named like an Object.prototype property ("constructor",
  * "__proto__") is kept as an answer like any other (z.record drops "__proto__" without a word).
  */
-function answers<T extends z.ZodType>(value: T) {
+function answers<T extends z.ZodType>(value: T): z.ZodType<Record<string, z.output<T> | null>, Record<string, z.input<T> | null>> {
   const isMap = (map: unknown): map is Record<string, unknown> => typeof map === "object" && map !== null && !Array.isArray(map);
-  return z
+  const schema = z
     // Anything but a plain object is refused: an array would otherwise read as entries.
     .preprocess((map) => (isMap(map) ? Object.entries(map) : null), z.array(z.tuple([key, value.nullable()])).max(MAX_KEYS))
-    .transform((entries) => Object.fromEntries(entries) as Record<string, z.infer<T> | null>);
+    .transform((entries) => Object.fromEntries(entries) as Record<string, z.output<T> | null>);
+  // preprocess takes `unknown`: state the map's input type, so the screens' bodies stay checked at compile time.
+  return schema as unknown as z.ZodType<Record<string, z.output<T> | null>, Record<string, z.input<T> | null>>;
 }
 
 // ─── Mapping ─────────────────────────────────────────────────────────────────
